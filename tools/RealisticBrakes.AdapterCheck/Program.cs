@@ -165,6 +165,7 @@ namespace RealisticBrakes.AdapterCheck
                 $"Harmony applies every patch class ({patched} methods patched)" + (failed.Count > 0 ? $" (not: {string.Join("; ", failed)})" : ""));
 
             CheckIndependentScrollStep();
+            CheckPowerNotices();
 
             Console.WriteLine(failures == 0 ? "adapter checks: all passed" : $"adapter checks: {failures} failed");
             return failures == 0 ? 0 : 1;
@@ -468,6 +469,8 @@ namespace RealisticBrakes.AdapterCheck
             public void Report(Sim.NetAction action) { }
             public void NotifyHostSettingsChanged() => SettingsNotifications++;
             public void Tick() => Ticks++;
+            public void OnCarReady(TrainCar car) { }
+            public void ForgetCar(TrainCar car) { }
         }
 
         private static void CheckMultiplayerSettings()
@@ -820,6 +823,7 @@ namespace RealisticBrakes.AdapterCheck
                 // Join-snapshot timeout via Tick() without a second packet, late JoinPacket safety, same-sequence dedup,
                 // and SettingsPacket peer capability gating.
                 CheckMultiplayerLinkBehavior(linkType, joinType, settingsType, MakeAction, model, legacy2, joinOut);
+                CheckMultiplayerSyncFixes(mpAsm, linkType, joinType, MakeAction, model);
             }
             finally
             {
@@ -1040,6 +1044,585 @@ namespace RealisticBrakes.AdapterCheck
             }
         }
 
+        private static void CheckPowerNotices()
+        {
+            var settingsProp = AccessTools.Property(typeof(RealisticBrakes.Main), nameof(RealisticBrakes.Main.Settings));
+            var prevSettings = settingsProp.GetValue(null);
+            var prevShow = Notice.ShowObserver;
+            var shown = new List<string>();
+            Notice.ShowObserver = shown.Add;
+            try
+            {
+                Check(new Settings().ShowPowerNotices, "the power cut notices are on by default");
+                var settings = new Settings { ShowValveText = false, ShowPowerNotices = true };
+                settingsProp.SetValue(null, settings);
+                Notice.ShowPower("power");
+                Notice.Show("handle");
+                var handleOffPowerOn = shown.SequenceEqual(new[] { "power" });
+                shown.Clear();
+                settings.ShowValveText = true;
+                settings.ShowPowerNotices = false;
+                Notice.ShowPower("power");
+                Notice.Show("handle");
+                var handleOnPowerOff = shown.SequenceEqual(new[] { "handle" });
+                Check(handleOffPowerOn && handleOnPowerOff,
+                    "the power cut notices show by their own setting, and the handle text setting no longer hides them");
+                var calls = AccessTools.GetDeclaredMethods(typeof(Sim.TractionCuts))
+                    .SelectMany(m => { try { return PatchProcessor.GetOriginalInstructions(m); } catch (Exception) { return new List<CodeInstruction>(); } })
+                    .Where(i => i.operand is MethodInfo mi && mi.DeclaringType == typeof(Notice))
+                    .Select(i => ((MethodInfo)i.operand).Name).ToList();
+                Check(calls.Count >= 2 && calls.All(n => n == nameof(Notice.ShowPower)),
+                    $"the traction cut's notices go through Notice.ShowPower ({string.Join(", ", calls)})");
+            }
+            finally
+            {
+                settingsProp.SetValue(null, prevSettings);
+                Notice.ShowObserver = prevShow;
+            }
+        }
+
+        private static void CheckMultiplayerSyncFixes(
+            Assembly mpAsm,
+            Type linkType,
+            Type joinType,
+            Func<ushort, Sim.NetActionKind, byte, byte, byte, uint, object> makeAction,
+            Sim.Net.ModelSettings model)
+        {
+            const BindingFlags priv = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+            var mirrorPacketType = mpAsm.GetType("RealisticBrakes.Sim.BrakeMirrorPacket", true);
+            var mirrorEntryType = mpAsm.GetType("RealisticBrakes.Sim.BrakeMirrorEntry", true);
+            var guidA = new Guid("10203040-5060-4708-890a-0b0c0d0e0f10");
+            var guidB = new Guid("a0b0c0d0-e0f0-4123-8456-789abcdef012");
+
+            // 1) BrakeMirrorPacket round-trip, truncation rejection, capability gating, and out-of-order / wrong-GUID guard.
+            var state = new Core.CarBrakeMirror(
+                pipePa: (float)Core.Air.FromAbsoluteBar(4.4),
+                cylinderPa: (float)Core.Air.FromAbsoluteBar(2.6),
+                auxPa: (float)Core.Air.FromAbsoluteBar(4.9),
+                controlPa: (float)Core.Air.FromAbsoluteBar(5.0),
+                equalizingPa: (float)Core.Air.FromAbsoluteBar(4.3),
+                mainResPa: (float)Core.Air.FromAbsoluteBar(8.4),
+                steamBrakePa: 0f,
+                pipeFlow: 14.5f,
+                exhaustFlow: 7.2f,
+                ejectorSupply: 0.8f,
+                steamFlow: 0.21f,
+                frontVentFlow: 96,
+                rearVentFlow: 0,
+                Core.CarBrakeMirrorFlags.HasEqualizing | Core.CarBrakeMirrorFlags.HasMainRes);
+            var pktIn = Activator.CreateInstance(mirrorPacketType);
+            mirrorPacketType.GetField("Sequence").SetValue(pktIn, (uint)42);
+            var entryBox = Activator.CreateInstance(mirrorEntryType);
+            mirrorEntryType.GetField("NetId").SetValue(entryBox, (ushort)77);
+            mirrorEntryType.GetField("CarGuid").SetValue(entryBox, guidA);
+            mirrorEntryType.GetField("State").SetValue(entryBox, state);
+            ((System.Collections.IList)mirrorPacketType.GetField("Entries").GetValue(pktIn)).Add(entryBox);
+            var pktOut = RoundTripPacket(mirrorPacketType, pktIn, out var mirrorAtEnd);
+            var outEntries = (System.Collections.IList)mirrorPacketType.GetField("Entries").GetValue(pktOut);
+            var outState = (Core.CarBrakeMirror)mirrorEntryType.GetField("State").GetValue(outEntries[0]);
+
+            // Truncated mirror packet must set Valid = false.
+            byte[] mirrorBytes;
+            using (var ms = new MemoryStream())
+            using (var bw = new BinaryWriter(ms))
+            {
+                mirrorPacketType.GetMethod("Serialize").Invoke(pktIn, new object[] { bw });
+                bw.Flush();
+                mirrorBytes = ms.ToArray();
+            }
+            var truncPkt = Activator.CreateInstance(mirrorPacketType);
+            using (var ms = new MemoryStream(mirrorBytes, 0, mirrorBytes.Length - 1))
+            using (var br = new BinaryReader(ms))
+                mirrorPacketType.GetMethod("Deserialize").Invoke(truncPkt, new object[] { br });
+            var truncInvalid = !(bool)mirrorPacketType.GetField("Valid").GetValue(truncPkt);
+
+            Check(mirrorAtEnd && (bool)mirrorPacketType.GetField("Valid").GetValue(pktOut)
+                  && (uint)mirrorPacketType.GetField("Sequence").GetValue(pktOut) == 42
+                  && outEntries.Count == 1
+                  && (Guid)mirrorEntryType.GetField("CarGuid").GetValue(outEntries[0]) == guidA
+                  && Math.Abs(outState.PipePa - state.PipePa) < 1f
+                  && Math.Abs(outState.ExhaustFlow - state.ExhaustFlow) < 0.01f
+                  && truncInvalid,
+                "BrakeMirrorPacket round-trips full per-car brake/flow/ejector state and rejects truncated frames");
+
+            // 1b) Full MaxEntries heartbeat fits safely below LiteNetLib's 1,024-byte initial MTU including Multiplayer's transport wrapper.
+            var maxMirrorEntries = (int)mirrorPacketType.GetField("MaxEntries").GetValue(null);
+            var maxWireBytes = (int)mirrorPacketType.GetField("MaxUncompressedWireBytes").GetValue(null);
+            var fullHeartbeat = Activator.CreateInstance(mirrorPacketType);
+            mirrorPacketType.GetField("Sequence").SetValue(fullHeartbeat, (uint)9001);
+            var hbEntries = (System.Collections.IList)mirrorPacketType.GetField("Entries").GetValue(fullHeartbeat);
+            for (var i = 0; i < maxMirrorEntries; i++)
+            {
+                var eb = Activator.CreateInstance(mirrorEntryType);
+                mirrorEntryType.GetField("NetId").SetValue(eb, (ushort)(100 + i));
+                mirrorEntryType.GetField("CarGuid").SetValue(eb, Guid.NewGuid());
+                mirrorEntryType.GetField("State").SetValue(eb, new Core.CarBrakeMirror(
+                    (float)Core.Air.FromAbsoluteBar(4.0 + i * 0.05),
+                    (float)Core.Air.FromAbsoluteBar(2.0 + i * 0.03),
+                    (float)Core.Air.FromAbsoluteBar(4.8),
+                    (float)Core.Air.FromAbsoluteBar(4.9),
+                    (float)Core.Air.FromAbsoluteBar(4.1),
+                    (float)Core.Air.FromAbsoluteBar(8.3),
+                    0f, 12.1f + i, 5.3f + i, 0.7f, 0.18f, (byte)(i * 10), (byte)(i * 5),
+                    Core.CarBrakeMirrorFlags.HasEqualizing | Core.CarBrakeMirrorFlags.HasMainRes | Core.CarBrakeMirrorFlags.VacuumCutIn));
+                hbEntries.Add(eb);
+            }
+            byte[] hbRaw;
+            using (var ms = new MemoryStream())
+            using (var bw = new BinaryWriter(ms))
+            {
+                mirrorPacketType.GetMethod("Serialize").Invoke(fullHeartbeat, new object[] { bw });
+                bw.Flush();
+                hbRaw = ms.ToArray();
+            }
+            var dvDir = Environment.GetEnvironmentVariable("DV_INSTALL_DIR");
+            if (string.IsNullOrEmpty(dvDir))
+                dvDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "Steam", "steamapps", "common", "Derail Valley");
+            var mpDir = Path.Combine(dvDir, "Mods", "Multiplayer");
+            var mpCoreDll = Path.Combine(mpDir, "Multiplayer.dll");
+            var liteNetDll = Path.Combine(mpDir, "LiteNetLib.dll");
+            var wrappedOk = hbRaw.Length == maxWireBytes && hbRaw.Length < 900;
+            if (File.Exists(mpCoreDll) && File.Exists(liteNetDll))
+            {
+                var liteAsm = Assembly.LoadFrom(liteNetDll);
+                var mpCoreAsm = Assembly.LoadFrom(mpCoreDll);
+                var wrapperGen = mpCoreAsm.GetType("Multiplayer.API.ExternalSerializablePacketWrapper`1", true);
+                var wrapperType = wrapperGen.MakeGenericType(mirrorPacketType);
+                var wrapperIn = Activator.CreateInstance(wrapperType);
+                wrapperType.GetProperty("Packet").SetValue(wrapperIn, fullHeartbeat);
+                var writerType = liteAsm.GetType("LiteNetLib.Utils.NetDataWriter", true);
+                var readerType = liteAsm.GetType("LiteNetLib.Utils.NetDataReader", true);
+                var netWriter = Activator.CreateInstance(writerType);
+                wrapperType.GetMethod("Serialize").Invoke(wrapperIn, new[] { netWriter });
+                var wrappedLen = (int)writerType.GetProperty("Length").GetValue(netWriter);
+                var wrappedData = (byte[])writerType.GetMethod("CopyData").Invoke(netWriter, null);
+                var netReader = Activator.CreateInstance(readerType, new object[] { wrappedData });
+                var wrapperOut = Activator.CreateInstance(wrapperType);
+                wrapperType.GetMethod("Deserialize").Invoke(wrapperOut, new[] { netReader });
+                var unpacked = wrapperType.GetProperty("Packet").GetValue(wrapperOut);
+                var unpackedEntries = (System.Collections.IList)mirrorPacketType.GetField("Entries").GetValue(unpacked);
+                // Allow 64+ bytes of LiteNetLib + NetPacketProcessor framing headroom below the 1,024-byte initial MTU.
+                wrappedOk = wrappedOk
+                    && wrappedLen < 960
+                    && (bool)mirrorPacketType.GetField("Valid").GetValue(unpacked)
+                    && unpackedEntries.Count == maxMirrorEntries;
+            }
+            Check(wrappedOk,
+                $"full {maxMirrorEntries}-car BrakeMirrorPacket heartbeat ({hbRaw.Length} B raw) fits safely under 1,024-byte UDP initial MTU through Multiplayer wrapper");
+
+            var link = (Sim.INetLink)Activator.CreateInstance(linkType);
+            var settingsProp = AccessTools.Property(typeof(RealisticBrakes.Main), nameof(RealisticBrakes.Main.Settings));
+            var prevSettings = settingsProp.GetValue(null);
+            var prevLink = Sim.Net.Link;
+            var prevWarn = Notice.WarnObserver;
+            var prevShow = Notice.ShowObserver;
+            var prevMirrorClock = Sim.BrakeSets.MirrorClock;
+            Notice.WarnObserver = _ => { };
+            Notice.ShowObserver = _ => { };
+            try
+            {
+                settingsProp.SetValue(null, new Settings { Enabled = true, Equipment = Equipment.European });
+                var ackWithCaps = linkType.GetMethod("TryRecordSettingsAckWithCaps", priv);
+                var shouldMirror = linkType.GetMethod("ShouldSendMirrorTo", priv);
+                var forgetGuest = linkType.GetMethod("ForgetGuest", priv);
+                var capMirror = (byte)linkType.GetField("SyncCapMirror", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).GetValue(null);
+                var legacyAck = new object[] { (byte)2, (byte)0, (uint)0 };
+                ackWithCaps.Invoke(link, legacyAck);
+                var modernAck = new object[] { (byte)3, capMirror, (uint)0 };
+                ackWithCaps.Invoke(link, modernAck);
+                var mirrorGated = !(bool)shouldMirror.Invoke(link, new object[] { (byte)2, false })
+                    && (bool)shouldMirror.Invoke(link, new object[] { (byte)3, false })
+                    && !(bool)shouldMirror.Invoke(link, new object[] { (byte)3, true });
+                forgetGuest.Invoke(link, new object[] { (byte)3 });
+                mirrorGated &= !(bool)shouldMirror.Invoke(link, new object[] { (byte)3, false });
+                Check(mirrorGated, "BrakeMirrorPacket delivery is gated on SyncCapMirror capability ack and clears on guest disconnect");
+
+                // 2) Late-spawning car retains newest live & join-snapshot brake configuration, waits until brakeSystem != null,
+                // never lets a queued older setting overwrite a newer live setting, and isolates despawned/reused NetIds even
+                // after Multiplayer removes its reverse lookup.
+                TrainCar MakeFakeCar(string carGuid, bool withBrakeSystem = true)
+                {
+                    var car = (TrainCar)FormatterServices.GetUninitializedObject(typeof(TrainCar));
+                    AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(car, new IntPtr(1));
+                    if (withBrakeSystem)
+                    {
+                        var bs = (DV.Simulation.Brake.BrakeSystem)FormatterServices.GetUninitializedObject(typeof(DV.Simulation.Brake.BrakeSystem));
+                        AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(bs, new IntPtr(1));
+                        car.brakeSystem = bs;
+                    }
+                    var logicType = AccessTools.Field(typeof(TrainCar), "logicCar").FieldType;
+                    var logic = FormatterServices.GetUninitializedObject(logicType);
+                    AccessTools.Field(logicType, "carGuid").SetValue(logic, carGuid);
+                    AccessTools.Field(typeof(TrainCar), "logicCar").SetValue(car, logic);
+                    return car;
+                }
+
+                // Strict GuidOf rejects empty, malformed, and Guid.Empty strings.
+                var guidOf = linkType.GetMethod("GuidOf", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                var guidValid = (Guid?)guidOf.Invoke(null, new object[] { MakeFakeCar(guidA.ToString()) }) == guidA;
+                var guidRejectsBad = (Guid?)guidOf.Invoke(null, new object[] { MakeFakeCar("not-a-guid") }) == null
+                    && (Guid?)guidOf.Invoke(null, new object[] { MakeFakeCar(Guid.Empty.ToString()) }) == null
+                    && (Guid?)guidOf.Invoke(null, new object[] { MakeFakeCar("") }) == null;
+                Check(guidValid && guidRejectsBad, "MultiplayerLink.GuidOf rejects malformed and Guid.Empty car identities");
+
+                var carsById = new Dictionary<ushort, TrainCar>();
+                var idsByCar = new Dictionary<TrainCar, ushort>();
+                linkType.GetProperty("ResolveCar", priv).SetValue(link, new Func<ushort, (bool, TrainCar)>(id =>
+                    carsById.TryGetValue(id, out var found) ? (true, found) : (false, null)));
+                linkType.GetProperty("ResolveNetId", priv).SetValue(link, new Func<TrainCar, (bool, ushort)>(c =>
+                    c != null && idsByCar.TryGetValue(c, out var id) ? (true, id) : (false, (ushort)0)));
+
+                linkType.GetMethod("BeginClientWait", priv).Invoke(link, null);
+                var joinPkt = Activator.CreateInstance(joinType);
+                joinType.GetField("Version").SetValue(joinPkt, "");
+                joinType.GetField("Flavor").SetValue(joinPkt, RealisticBrakes.Main.BuildFlavor);
+                joinType.GetField("Settings").SetValue(joinPkt, model);
+                joinType.GetField("Sequence").SetValue(joinPkt, (uint)10);
+                ((System.Collections.IList)joinType.GetField("States").GetValue(joinPkt))
+                    .Add(makeAction(55, Sim.NetActionKind.CabooseValve, 0, 1, 0, 0));
+                ((System.Collections.IList)joinType.GetField("Cars").GetValue(joinPkt)).Add((ushort)55);
+                linkType.GetMethod("OnJoin", priv).Invoke(link, new[] { joinPkt });
+
+                // Car 55 resolves initially WITHOUT brakeSystem: FlushPendingStates / OnCarReady MUST retain queued state!
+                var onClientAction = linkType.GetMethod("OnClientAction", priv);
+                var flushPending = linkType.GetMethod("FlushPendingStates", priv);
+                var lateCarNoBs = MakeFakeCar(guidA.ToString(), withBrakeSystem: false);
+                carsById[55] = lateCarNoBs;
+                idsByCar[lateCarNoBs] = 55;
+                link.OnCarReady(lateCarNoBs);
+                flushPending.Invoke(link, null);
+                var retainedWithoutBrakeSystem = Controls.CabooseValve.NotchOf(lateCarNoBs) == 0;
+
+                // Attach brakeSystem, then live seq 11 (notch 2) applies BEFORE pending flush: flush MUST NOT overwrite 2 back to 1!
+                var lateBs = (DV.Simulation.Brake.BrakeSystem)FormatterServices.GetUninitializedObject(typeof(DV.Simulation.Brake.BrakeSystem));
+                AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(lateBs, new IntPtr(1));
+                lateCarNoBs.brakeSystem = lateBs;
+                onClientAction.Invoke(link, new[] { makeAction(55, Sim.NetActionKind.CabooseValve, 0, 2, 0, 11) });
+                var liveAppliedBeforeFlush = Controls.CabooseValve.NotchOf(lateCarNoBs) == 2;
+                flushPending.Invoke(link, null);
+                link.OnCarReady(lateCarNoBs);
+                var queuedDidNotOverwriteLive = Controls.CabooseValve.NotchOf(lateCarNoBs) == 2;
+
+                // Despawn car 56 AFTER Multiplayer has already removed its reverse lookup, then receive BOTH an older (seq 13)
+                // AND an unseen newer in-flight (seq 15) action for the OLD car's CarGuid: replacement car 56 (GuidA) MUST NOT
+                // inherit either, while a new action carrying GuidA applies cleanly, and a late GuidB packet while live is rejected.
+                var actionType = mpAsm.GetType("RealisticBrakes.Sim.ActionPacket", true);
+                var actionGuidField = actionType.GetField("CarGuid");
+                object MakeActionWithGuid(ushort netId, Sim.NetActionKind kind, byte sub, byte val, byte player, uint seq, Guid carGuid)
+                {
+                    var p = makeAction(netId, kind, sub, val, player, seq);
+                    actionGuidField.SetValue(p, carGuid);
+                    return p;
+                }
+                var actionWithGuidOut = RoundTripPacket(actionType, MakeActionWithGuid(56, Sim.NetActionKind.CabooseValve, 0, 2, 0, 15, guidB), out var actionGuidAtEnd);
+                var actionGuidRoundTripped = actionGuidAtEnd && (Guid)actionGuidField.GetValue(actionWithGuidOut) == guidB;
+
+                var car56Old = MakeFakeCar(guidB.ToString());
+                carsById[56] = car56Old;
+                idsByCar[car56Old] = 56;
+                onClientAction.Invoke(link, new[] { MakeActionWithGuid(56, Sim.NetActionKind.CabooseValve, 0, 3, 0, 14, guidB) });
+                var oldApplied = Controls.CabooseValve.NotchOf(car56Old) == 3;
+                // Simulate Multiplayer removing reverse lookup BEFORE ForgetCar runs.
+                carsById.Remove(56);
+                idsByCar.Remove(car56Old);
+                link.ForgetCar(car56Old);
+                // Older action (seq 13 <= floor 14) AND unseen in-flight old-car action (seq 15 > floor 14, CarGuid=guidB) arrive after despawn!
+                onClientAction.Invoke(link, new[] { MakeActionWithGuid(56, Sim.NetActionKind.CabooseValve, 0, 2, 0, 13, guidB) });
+                onClientAction.Invoke(link, new[] { MakeActionWithGuid(56, Sim.NetActionKind.CabooseValve, 0, 2, 0, 15, guidB) });
+                var car56Replacement = MakeFakeCar(guidA.ToString());
+                carsById[56] = car56Replacement;
+                idsByCar[car56Replacement] = 56;
+                link.OnCarReady(car56Replacement);
+                var replacementIsolated = Controls.CabooseValve.NotchOf(car56Replacement) == 0;
+                // Brand-new action for replacement car (seq 16, CarGuid=guidA) applies cleanly.
+                onClientAction.Invoke(link, new[] { MakeActionWithGuid(56, Sim.NetActionKind.CabooseValve, 0, 1, 0, 16, guidA) });
+                var replacementAcceptsNew = Controls.CabooseValve.NotchOf(car56Replacement) == 1;
+                // Late in-flight old-car action (seq 17, CarGuid=guidB) while replacement car is live MUST be rejected!
+                onClientAction.Invoke(link, new[] { MakeActionWithGuid(56, Sim.NetActionKind.CabooseValve, 0, 3, 0, 17, guidB) });
+                var liveReplacementRejectsOldGuid = Controls.CabooseValve.NotchOf(car56Replacement) == 1;
+
+                // Replaying a replacement car's queued action restores its fromHost watermark so an older delayed action
+                // for the same replacement GUID (seq 19 after replayed seq 20) cannot overwrite it!
+                var car59Old = MakeFakeCar(guidB.ToString());
+                carsById[59] = car59Old;
+                idsByCar[car59Old] = 59;
+                onClientAction.Invoke(link, new[] { MakeActionWithGuid(59, Sim.NetActionKind.CabooseValve, 0, 1, 0, 18, guidB) });
+                carsById.Remove(59);
+                idsByCar.Remove(car59Old);
+                link.ForgetCar(car59Old);
+                // Queue seq 20 for replacement car (guidA) while unresolved, register car, then deliver delayed seq 19 (guidA).
+                onClientAction.Invoke(link, new[] { MakeActionWithGuid(59, Sim.NetActionKind.CabooseValve, 0, 3, 0, 20, guidA) });
+                var car59Replacement = MakeFakeCar(guidA.ToString());
+                carsById[59] = car59Replacement;
+                idsByCar[car59Replacement] = 59;
+                link.OnCarReady(car59Replacement);
+                var replacementReplayed20 = Controls.CabooseValve.NotchOf(car59Replacement) == 3;
+                onClientAction.Invoke(link, new[] { MakeActionWithGuid(59, Sim.NetActionKind.CabooseValve, 0, 1, 0, 19, guidA) });
+                var replayWatermarkBlocked19 = Controls.CabooseValve.NotchOf(car59Replacement) == 3;
+                Controls.CabooseValve.Forget(car59Old);
+                Controls.CabooseValve.Forget(car59Replacement);
+
+                // Host-side guest action & bail relay reject mismatched nonempty CarGuid without modifying replacement car or advancing sender ordering.
+                var tryHandleAction = linkType.GetMethod("TryHandleGuestAction", priv);
+                var hostWrongGuidCar = MakeFakeCar(guidA.ToString());
+                carsById[61] = hostWrongGuidCar;
+                idsByCar[hostWrongGuidCar] = 61;
+                var badHostActionArgs = new object[] { MakeActionWithGuid(61, Sim.NetActionKind.CabooseValve, 0, 2, 2, 10, guidB), (byte)2, null };
+                var hostRejectedBadActionGuid = !(bool)tryHandleAction.Invoke(link, badHostActionArgs)
+                    && Controls.CabooseValve.NotchOf(hostWrongGuidCar) == 0;
+                // Same sequence (10) with matching guidA still succeeds because the rejected packet didn't advance fromGuests.
+                var goodHostActionArgs = new object[] { MakeActionWithGuid(61, Sim.NetActionKind.CabooseValve, 0, 2, 2, 10, guidA), (byte)2, null };
+                var hostAcceptedGoodActionGuid = (bool)tryHandleAction.Invoke(link, goodHostActionArgs)
+                    && Controls.CabooseValve.NotchOf(hostWrongGuidCar) == 2;
+                Controls.CabooseValve.Forget(hostWrongGuidCar);
+
+                // H5: Late join snapshot after timeout clears a queued unresolved BleedHold so flushing afterward cannot resurrect it!
+                var lateClearLink = (Sim.INetLink)Activator.CreateInstance(linkType);
+                var lateClearCars = new Dictionary<ushort, TrainCar>();
+                var lateClearIds = new Dictionary<TrainCar, ushort>();
+                linkType.GetProperty("ResolveCar", priv).SetValue(lateClearLink, new Func<ushort, (bool, TrainCar)>(id =>
+                    lateClearCars.TryGetValue(id, out var found) ? (true, found) : (false, null)));
+                linkType.GetProperty("ResolveNetId", priv).SetValue(lateClearLink, new Func<TrainCar, (bool, ushort)>(c =>
+                    c != null && lateClearIds.TryGetValue(c, out var id) ? (true, id) : (false, (ushort)0)));
+                linkType.GetMethod("BeginClientWait", priv).Invoke(lateClearLink, null);
+                // Simulate join timeout (joined = true, snapshotReceived = false).
+                linkType.GetField("joined", priv).SetValue(lateClearLink, true);
+                onClientAction.Invoke(lateClearLink, new[] { makeAction(58, Sim.NetActionKind.BleedHold, 0, 1, 2, 9) });
+                // Make car 58 available, then deliver a late seq 10 snapshot listing car 58 with NO holders.
+                var car58 = MakeFakeCar(guidA.ToString());
+                lateClearCars[58] = car58;
+                lateClearIds[car58] = 58;
+                var lateClearJoin = Activator.CreateInstance(joinType);
+                joinType.GetField("Version").SetValue(lateClearJoin, "");
+                joinType.GetField("Flavor").SetValue(lateClearJoin, RealisticBrakes.Main.BuildFlavor);
+                joinType.GetField("Settings").SetValue(lateClearJoin, model);
+                joinType.GetField("Sequence").SetValue(lateClearJoin, (uint)10);
+                ((System.Collections.IList)joinType.GetField("Cars").GetValue(lateClearJoin)).Add((ushort)58);
+                linkType.GetMethod("OnJoin", priv).Invoke(lateClearLink, new[] { lateClearJoin });
+                // Flushing pending queue afterward MUST NOT resurrect the seq 9 bleed hold!
+                flushPending.Invoke(lateClearLink, null);
+                lateClearLink.OnCarReady(car58);
+                var lateJoinDidNotResurrectHold = !Sim.Net.HoldersOf(car58).Any();
+
+                // Wraparound-safe serial comparison across uint.MaxValue -> 0 -> 1 in Join/Settle.
+                linkType.GetMethod("BeginClientWait", priv).Invoke(link, null);
+                var wrapJoin = Activator.CreateInstance(joinType);
+                joinType.GetField("Version").SetValue(wrapJoin, "");
+                joinType.GetField("Flavor").SetValue(wrapJoin, RealisticBrakes.Main.BuildFlavor);
+                joinType.GetField("Settings").SetValue(wrapJoin, model);
+                joinType.GetField("Sequence").SetValue(wrapJoin, uint.MaxValue);
+                linkType.GetMethod("OnJoin", priv).Invoke(link, new[] { wrapJoin });
+                var wrapCar = MakeFakeCar(guidA.ToString());
+                carsById[57] = wrapCar;
+                idsByCar[wrapCar] = 57;
+                onClientAction.Invoke(link, new[] { makeAction(57, Sim.NetActionKind.CabooseValve, 0, 2, 0, 0) });
+                var wrapAcceptedZero = Controls.CabooseValve.NotchOf(wrapCar) == 2;
+                onClientAction.Invoke(link, new[] { makeAction(57, Sim.NetActionKind.CabooseValve, 0, 1, 0, uint.MaxValue) });
+                var wrapRejectedPreWrap = Controls.CabooseValve.NotchOf(wrapCar) == 2;
+
+                Controls.CabooseValve.Forget(lateCarNoBs);
+                Controls.CabooseValve.Forget(car56Old);
+                Controls.CabooseValve.Forget(car56Replacement);
+                Controls.CabooseValve.Forget(wrapCar);
+                Check(actionGuidRoundTripped && retainedWithoutBrakeSystem && liveAppliedBeforeFlush && queuedDidNotOverwriteLive
+                      && oldApplied && replacementIsolated && replacementAcceptsNew && liveReplacementRejectsOldGuid
+                      && replacementReplayed20 && replayWatermarkBlocked19 && hostRejectedBadActionGuid && hostAcceptedGoodActionGuid
+                      && lateJoinDidNotResurrectHold && wrapAcceptedZero && wrapRejectedPreWrap,
+                    "pending car state waits for brakeSystem, never overwrites newer live settings, clears queued holds on late JoinPacket, isolates despawned/reused NetIds on host and guest by CarGuid with replay watermarks, and handles uint sequence wraparound");
+
+                // 3) Guest OnBrakeMirror rejects out-of-order sequences and mismatched GUIDs on reused NetId.
+                var onBrakeMirror = linkType.GetMethod("OnBrakeMirror", priv);
+                var lateCar = MakeFakeCar(guidA.ToString());
+                carsById[55] = lateCar;
+                idsByCar[lateCar] = 55;
+                var car55Other = MakeFakeCar(guidB.ToString());
+                var validMirrorPkt = Activator.CreateInstance(mirrorPacketType);
+                mirrorPacketType.GetField("Sequence").SetValue(validMirrorPkt, (uint)20);
+                var e1 = Activator.CreateInstance(mirrorEntryType);
+                mirrorEntryType.GetField("NetId").SetValue(e1, (ushort)55);
+                mirrorEntryType.GetField("CarGuid").SetValue(e1, guidA);
+                mirrorEntryType.GetField("State").SetValue(e1, state);
+                ((System.Collections.IList)mirrorPacketType.GetField("Entries").GetValue(validMirrorPkt)).Add(e1);
+                onBrakeMirror.Invoke(link, new[] { validMirrorPkt });
+
+                // Reassign NetId 55 to car55Other (guidB): delayed packet with guidA must be rejected!
+                carsById[55] = car55Other;
+                idsByCar[car55Other] = 55;
+                var delayedWrongGuid = Activator.CreateInstance(mirrorPacketType);
+                mirrorPacketType.GetField("Sequence").SetValue(delayedWrongGuid, (uint)21);
+                ((System.Collections.IList)mirrorPacketType.GetField("Entries").GetValue(delayedWrongGuid)).Add(e1);
+                onBrakeMirror.Invoke(link, new[] { delayedWrongGuid });
+
+                var mirrorsField = AccessTools.Field(typeof(Sim.Net), "hostMirrors");
+                var mirrorsTable = mirrorsField.GetValue(null);
+                var tryGetValue = mirrorsTable.GetType().GetMethod("TryGetValue");
+                var argsA = new object[] { lateCar, null };
+                var argsB = new object[] { car55Other, null };
+                var appliedA = (bool)tryGetValue.Invoke(mirrorsTable, argsA);
+                var rejectedB = !(bool)tryGetValue.Invoke(mirrorsTable, argsB);
+                Check(appliedA && rejectedB,
+                    "guest OnBrakeMirror applies valid host snapshots and rejects delayed snapshots for a different GUID reusing the same NetId");
+
+                double mirrorNow = 500.0;
+                Sim.BrakeSets.MirrorClock = () => mirrorNow;
+                var allFreshMethod = AccessTools.Method(typeof(Sim.BrakeSets), "AllFreshHostMirrored");
+                var carAirType = typeof(Sim.CarAir);
+                var carAirCtor = carAirType.GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null,
+                    new[] { typeof(DV.Simulation.Brake.BrakeSystem), typeof(TrainCar), typeof(Core.CarBrake), typeof(int), typeof(Core.BrakeRigging) }, null);
+                var isVacuumSetter = AccessTools.PropertySetter(carAirType, nameof(Sim.CarAir.IsVacuum));
+                var vPipe = Core.PipeGeometry.VacuumTrainPipe();
+                var vSteamBrake = new Core.CarBrake(20, vPipe, vacuumEngine: new Core.VacuumEngine(Core.VacuumEngineSpec.Steam()));
+                var vDieselBrake = new Core.CarBrake(20, vPipe, vacuumEngine: new Core.VacuumEngine(Core.VacuumEngineSpec.Diesel()));
+                var carSteam = MakeFakeCar(guidA.ToString());
+                var carDiesel = MakeFakeCar(guidB.ToString());
+                var airSteam = (Sim.CarAir)carAirCtor.Invoke(new object[] { carSteam.brakeSystem, carSteam, vSteamBrake, 0, null });
+                var airDiesel = (Sim.CarAir)carAirCtor.Invoke(new object[] { carDiesel.brakeSystem, carDiesel, vDieselBrake, 0, null });
+                isVacuumSetter.Invoke(airSteam, new object[] { true });
+                isVacuumSetter.Invoke(airDiesel, new object[] { true });
+                var steamMirror = new Core.CarBrakeMirror(
+                    (float)Core.Vacuum.FromInches(21), (float)Core.Air.FromAbsoluteBar(3.0), (float)Core.Vacuum.FromInches(21),
+                    (float)Core.Vacuum.FromInches(21), 0f, (float)Core.Air.FromAbsoluteBar(8.0), (float)(9.0 * Core.Air.Bar),
+                    0f, 0f, 0.8f, 0.275f, 0, 0,
+                    Core.CarBrakeMirrorFlags.IsVacuum | Core.CarBrakeMirrorFlags.HasMainRes | Core.CarBrakeMirrorFlags.HasSteamBrake
+                    | Core.CarBrakeMirrorFlags.EjectorPumpOn | Core.CarBrakeMirrorFlags.EjectorLargeOn | Core.CarBrakeMirrorFlags.VacuumCutIn);
+                var touchedField = AccessTools.Field(carAirType, "touched");
+                touchedField.SetValue(airSteam, false);
+                airSteam.ApplyHostMirror(steamMirror, mirrorNow);
+                // H6: Mirror writes mark CarAir touched so the first fallback tick wakes a previously settled local BrakeLine!
+                var mirrorWakesFallback = (bool)touchedField.GetValue(airSteam);
+                var capturedSteam = airSteam.CaptureHostMirror();
+                var capturedCutIn = capturedSteam.VacuumCutIn && Math.Abs(capturedSteam.SteamFlow - 0.275f) < 0.001f;
+                // Partial coverage (only 1 of 2 cars mirrored): AllFreshHostMirrored MUST be false!
+                var partialRejected = !(bool)allFreshMethod.Invoke(null, new object[] { new[] { airSteam, airDiesel }, mirrorNow });
+                var dieselMirror = new Core.CarBrakeMirror(
+                    (float)Core.Vacuum.FromInches(15), (float)(Core.Air.Atmosphere + 1.9 * Core.Air.Bar), (float)Core.Vacuum.FromInches(15),
+                    (float)Core.Vacuum.FromInches(15), 0f, (float)Core.Air.FromAbsoluteBar(8.0), 0f,
+                    0f, 0f, 1.0f, 0f, 0, 0,
+                    Core.CarBrakeMirrorFlags.IsVacuum | Core.CarBrakeMirrorFlags.HasMainRes | Core.CarBrakeMirrorFlags.EjectorPumpOn);
+                airDiesel.ApplyHostMirror(dieselMirror, mirrorNow);
+                // Complete fresh coverage: true!
+                var completeAccepted = (bool)allFreshMethod.Invoke(null, new object[] { new[] { airSteam, airDiesel }, mirrorNow });
+                var steamFlowGood = vSteamBrake.VacuumEngine.CutIn && Math.Abs(vSteamBrake.VacuumEngine.SteamFlow - 0.275) < 0.001 && !carSteam.brakeSystem.compressorActivationSignal;
+                var dieselDerivedGood = !vDieselBrake.VacuumEngine.CutIn && Math.Abs(vDieselBrake.VacuumEngine.BrakeShare - 0.5) < 0.01 && vDieselBrake.VacuumEngine.SteamFlow == 0 && carDiesel.brakeSystem.compressorActivationSignal;
+                // Cut out the steam engine in a subsequent mirror: CutIn MUST clear to false!
+                var steamCutOut = new Core.CarBrakeMirror(
+                    (float)Core.Vacuum.FromInches(21), (float)Core.Air.Atmosphere, (float)Core.Vacuum.FromInches(21),
+                    (float)Core.Vacuum.FromInches(21), 0f, (float)Core.Air.FromAbsoluteBar(8.0), 0f,
+                    0f, 0f, 0.8f, 0f, 0, 0,
+                    Core.CarBrakeMirrorFlags.IsVacuum | Core.CarBrakeMirrorFlags.HasMainRes | Core.CarBrakeMirrorFlags.HasSteamBrake);
+                airSteam.ApplyHostMirror(steamCutOut, mirrorNow);
+                var cutInCleared = !vSteamBrake.VacuumEngine.CutIn && vSteamBrake.VacuumEngine.SteamFlow == 0 && !airSteam.CaptureHostMirror().VacuumCutIn;
+                // Advance clock past MirrorStaleSeconds: AllFreshHostMirrored MUST fall back to false!
+                var staleFallsBack = !(bool)allFreshMethod.Invoke(null, new object[] { new[] { airSteam, airDiesel }, mirrorNow + Sim.BrakeSets.MirrorStaleSeconds + 0.1 });
+                Check(mirrorWakesFallback && capturedCutIn && partialRejected && completeAccepted && staleFallsBack && steamFlowGood && dieselDerivedGood && cutInCleared,
+                    "host mirror requires complete fresh set coverage, wakes local BrakeLine on fallback, and mirrors VacuumEngine CutIn, full SteamFlow, diesel BrakeShare, and compressor signal");
+
+                // 3c) A cut-out European car (tracker item 74) under the host's mirror: the lever text's hold follows the host's
+                // cylinder, and once the host's release pull has emptied the car, the guest's own model doesn't brake it again.
+                var cutOutValve = new Core.UicDistributor();
+                var cutOutBrake = new Core.CarBrake(20, Core.PipeGeometry.Uic(), cutOutValve);
+                var cutOutCar = MakeFakeCar(guidA.ToString());
+                var cutOutAir = (Sim.CarAir)carAirCtor.Invoke(new object[] { cutOutCar.brakeSystem, cutOutCar, cutOutBrake, 0, null });
+                cutOutValve.ChargeTo(Core.Air.FromGaugeBar(5));
+                cutOutValve.Isolated = true;
+                Core.CarBrakeMirror CutOutMirror(double cylinder, double aux, double control) => new Core.CarBrakeMirror(
+                    (float)Core.Air.FromGaugeBar(5), (float)Core.Air.FromGaugeBar(cylinder), (float)Core.Air.FromGaugeBar(aux), (float)Core.Air.FromGaugeBar(control),
+                    0f, 0f, 0f, 0f, 0f, 0f, 0f, 0, 0, Core.CarBrakeMirrorFlags.None);
+                cutOutAir.ApplyHostMirror(CutOutMirror(2.4, 0, 2.4), mirrorNow);
+                var holdingShown = cutOutValve.IsolatedHolding && Math.Abs(cutOutValve.ControlReservoir.GaugeBar - 2.4) < 0.01 && cutOutValve.AuxiliaryReservoir.GaugeBar < 0.01;
+                cutOutAir.ApplyHostMirror(CutOutMirror(0, 0, 0), mirrorNow);
+                var releasedShown = !cutOutValve.IsolatedHolding;
+                for (var i = 0; i < 600; i++)
+                    cutOutValve.Step(cutOutBrake.PipeSection, 0.02);
+                Check(holdingShown && releasedShown && cutOutValve.Cylinder.GaugeBar < 0.01 && !cutOutValve.IsolatedHolding,
+                    "a guest's cut-out European car follows the host's cylinder and control chamber, and stays released on fallback after the host's release");
+
+                // 4) Ordered graduated bail: real sender -> host (TryHandleGuestBail) -> observing guest (OnClientAction)
+                // relay preserves ApplyAmountOnly without reinstating hold, drops older release after newer press, and releases bail holds on disconnect.
+                RealisticBrakes.Main.Settings.Enabled = true;
+                const byte gradSub = Controls.IndependentBailClick.GraduatedBail;
+                const byte letGoSub = Controls.IndependentBailClick.BailLetGo;
+                const byte noHoldSub = Controls.IndependentBailClick.GraduatedBailNoHold;
+
+                var hostRelayLink = (Sim.INetLink)Activator.CreateInstance(linkType);
+                var guestObsLink = (Sim.INetLink)Activator.CreateInstance(linkType);
+                var bailCar = MakeFakeCar(guidA.ToString());
+                var bailMap = new Dictionary<ushort, TrainCar> { [60] = bailCar };
+                var bailIdMap = new Dictionary<TrainCar, ushort> { [bailCar] = 60 };
+                foreach (var l in new[] { hostRelayLink, guestObsLink })
+                {
+                    linkType.GetProperty("ResolveCar", priv).SetValue(l, new Func<ushort, (bool, TrainCar)>(id =>
+                        bailMap.TryGetValue(id, out var found) ? (true, found) : (false, null)));
+                    linkType.GetProperty("ResolveNetId", priv).SetValue(l, new Func<TrainCar, (bool, ushort)>(c =>
+                        c != null && bailIdMap.TryGetValue(c, out var id) ? (true, id) : (false, (ushort)0)));
+                }
+                linkType.GetMethod("BeginClientWait", priv).Invoke(guestObsLink, null);
+                linkType.GetField("joined", priv).SetValue(guestObsLink, true);
+                var tryHandleBail = linkType.GetMethod("TryHandleGuestBail", priv);
+                var actionSubField = mpAsm.GetType("RealisticBrakes.Sim.ActionPacket", true).GetField("Sub");
+                var actionSeqField = mpAsm.GetType("RealisticBrakes.Sim.ActionPacket", true).GetField("Sequence");
+
+                // Host bail relay also rejects mismatched nonempty CarGuid without affecting replacement car or advancing hostBailOrder.
+                var badBailArgs = new object[] { MakeActionWithGuid(60, Sim.NetActionKind.Bail, gradSub, 5, 2, 99, guidB), (byte)2, null };
+                var hostRejectedBadBailGuid = !(bool)tryHandleBail.Invoke(hostRelayLink, badBailArgs)
+                    && Sim.Net.ReleaseHands(2).Count == 0;
+
+                // Sender (player 2) sends LetGo(12) arriving before delayed nonzero GraduatedBail(11, val=5).
+                var argsLetGo = new object[] { makeAction(60, Sim.NetActionKind.Bail, letGoSub, 0, 2, 12), (byte)2, null };
+                var hostRelayedLetGo = (bool)tryHandleBail.Invoke(hostRelayLink, argsLetGo);
+                var relayedLetGoPkt = argsLetGo[2];
+                var argsDelayed = new object[] { makeAction(60, Sim.NetActionKind.Bail, gradSub, 5, 2, 11), (byte)2, null };
+                var hostRelayedDelayed = (bool)tryHandleBail.Invoke(hostRelayLink, argsDelayed);
+                var relayedDelayedPkt = argsDelayed[2];
+                var hostRewroteToNoHold = hostRelayedLetGo && hostRelayedDelayed
+                    && (byte)actionSubField.GetValue(relayedDelayedPkt) == noHoldSub
+                    && Core.BrakeMirrorOrder.Newer((uint)actionSeqField.GetValue(relayedDelayedPkt), (uint)actionSeqField.GetValue(relayedLetGoPkt));
+
+                // Observing guest receives relayed LetGo then relayed GraduatedBailNoHold (under NEWER host seq):
+                // bailHolders MUST stay empty (no hold reinstated)!
+                onClientAction.Invoke(guestObsLink, new[] { relayedLetGoPkt });
+                onClientAction.Invoke(guestObsLink, new[] { relayedDelayedPkt });
+                var noHoldAfterRelayedAmt = Sim.Net.ReleaseHands(2).Count == 0;
+
+                // New press (seq 15) followed by older LetGo (seq 14) on host: older LetGo MUST be dropped!
+                var argsPress = new object[] { makeAction(60, Sim.NetActionKind.Bail, gradSub, 0, 2, 15), (byte)2, null };
+                var hostRelayedPress = (bool)tryHandleBail.Invoke(hostRelayLink, argsPress);
+                var argsStaleLetGo = new object[] { makeAction(60, Sim.NetActionKind.Bail, letGoSub, 0, 2, 14), (byte)2, null };
+                var hostDroppedStaleLetGo = !(bool)tryHandleBail.Invoke(hostRelayLink, argsStaleLetGo);
+
+                // Disconnect cleanup: player 2 still holds bail from seq 15 -> ReleaseHands(2) releases it and emits BailLetGo!
+                var releasedOnDisconnect = Sim.Net.ReleaseHands(2);
+                var disconnectReleasedBail = releasedOnDisconnect.Any(a =>
+                    ReferenceEquals(a.Car, bailCar) && a.Kind == Sim.NetActionKind.Bail && a.Sub == letGoSub);
+
+                var loco = new Core.LocomotiveBrake(Core.LocomotiveBrakeSpec.EtSteam());
+                loco.Distributor.AuxiliaryReservoir.Pressure = Core.Air.FromAbsoluteBar(5.0);
+                loco.Distributor.ControlReservoir.Pressure = Core.Air.FromAbsoluteBar(5.0);
+                var testPipe = new Core.Chamber(0.015, Core.Air.FromAbsoluteBar(3.5));
+                loco.Step(testPipe, 5.0);
+                loco.BailOffBy(0, Controls.IndependentBailClick.RemoteHold);
+                var heldBefore = loco.HeldInRelease;
+                loco.EndBail();
+                var releasedAfter = !loco.HeldInRelease;
+                loco.BailOffBy(5 * Controls.IndependentBailClick.NetUnit, 0.0);
+                var amountWithoutHold = !loco.HeldInRelease && loco.BailedOff > 0;
+
+                Check(hostRejectedBadBailGuid && hostRewroteToNoHold && noHoldAfterRelayedAmt && hostRelayedPress && hostDroppedStaleLetGo
+                      && disconnectReleasedBail && heldBefore && releasedAfter && amountWithoutHold,
+                    "graduated bail relay rejects mismatched CarGuid on host, preserves amount-only across sender->host->guest, drops older release after newer press, and releases bail holds on disconnect");
+            }
+            finally
+            {
+                Sim.BrakeSets.MirrorClock = prevMirrorClock;
+                Sim.Net.Link = prevLink;
+                Sim.Net.EndSession();
+                Sim.Net.RestoreOwnSettings();
+                settingsProp.SetValue(null, prevSettings);
+                Notice.WarnObserver = prevWarn;
+                Notice.ShowObserver = prevShow;
+            }
+        }
+
         // A stepped independent fitted as the S-6 scrolls one of its notches a step, whatever the lever was made with. The game
         // turns a notched lever by its notch angle times scrollWheelHoverScroll a step (LeverBase.ScrollWheelRotate), the notch
         // angle being its travel over notches - 1 (SteppedJoint). Torun, 2026-11-22: the 8F's independent, 15 notches over 90°
@@ -1228,6 +1811,8 @@ namespace RealisticBrakes.AdapterCheck
             public void Report(Sim.NetAction action) => Reports++;
             public void NotifyHostSettingsChanged() { }
             public void Tick() { }
+            public void OnCarReady(TrainCar car) { }
+            public void ForgetCar(TrainCar car) { }
         }
     }
 }

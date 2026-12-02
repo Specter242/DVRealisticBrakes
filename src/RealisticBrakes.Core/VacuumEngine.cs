@@ -235,6 +235,31 @@ namespace RealisticBrakes.Core
         /// <summary>A diesel's cylinders' exhaust in the last step, kg/s.</summary>
         public double ExhaustFlow { get; private set; }
 
+ public void MirrorState(double cylinderPa, double mainResPa, double steamBrakePa, double supply, bool pumpOn, bool largeOn, bool cutIn, double steamFlow)
+        {
+            Cylinder.Pressure = cylinderPa;
+            if (MainReservoir != null && mainResPa > 0)
+                MainReservoir.Pressure = mainResPa;
+            Supply = Math.Max(0, Math.Min(1, supply));
+            PumpOn = pumpOn;
+            CutIn = cutIn;
+            if (largeOn)
+                Position = VacuumValvePosition.Release;
+            else if (Position == VacuumValvePosition.Release)
+                Position = VacuumValvePosition.Running;
+            if (spec.SteamBrake)
+            {
+                SteamBrakePressure = Math.Max(0, steamBrakePa);
+                BrakeShare = spec.SteamBrakeMaximum > 0 ? Math.Min(1, SteamBrakePressure / spec.SteamBrakeMaximum) : 0;
+                SteamFlow = Math.Max(0, steamFlow);
+            }
+            else
+            {
+                BrakeShare = spec.AirBrakeMaximum > 0 ? Math.Max(0, Math.Min(1, (cylinderPa - Air.Atmosphere) / spec.AirBrakeMaximum)) : 0;
+                SteamFlow = 0;
+            }
+        }
+
         /// <summary>
         /// Puts the engine's own brake as it stood, at <paramref name="share"/>
         /// of its full (a save, or the game's stock cylinder): a steam engine's

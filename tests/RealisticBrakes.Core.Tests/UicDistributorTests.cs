@@ -248,10 +248,11 @@ public class UicDistributorTests
     }
 
     [Fact]
-    public void AnIsolatedCarStaysReleased()
+    public void AnIsolatedCarTakesNoAirFromThePipeAndStaysReleasedOncePulled()
     {
         var (valve, pipe) = Charged();
         valve.Isolated = true;
+        valve.PullRelease();
         Hold(valve, pipe, 0, () => false, 30);
         Assert.Equal(0, valve.Cylinder.GaugeBar, 3);
         Assert.Equal(0, valve.PipeDraw);
@@ -313,5 +314,51 @@ public class UicDistributorTests
         Assert.False(valve.ReleaseValveOpen);
         Assert.Equal(0, valve.Cylinder.GaugeBar, 2);
         Assert.Equal(4.5, valve.AuxiliaryReservoir.GaugeBar, 4);
+    }
+
+    [Fact]
+    public void CuttingOutAChargedCarDumpsItsReservoirAndAppliesItFromTheControlChamber()
+    {
+        var (valve, pipe) = Charged();
+        valve.Isolated = true;
+        Hold(valve, pipe, 5, () => false, 30);
+        Assert.True(Air.ToGaugeBar(valve.Cylinder.Pressure) > 1.5, $"cylinder {Air.ToGaugeBar(valve.Cylinder.Pressure):F2} bar");
+        Hold(valve, pipe, 5, () => false, 90);
+        Assert.InRange(Air.ToGaugeBar(valve.AuxiliaryReservoir.Pressure), -0.01, 0.05);
+        Assert.True(valve.IsolatedHolding);
+        Hold(valve, pipe, 5, () => false, 300);
+        Assert.True(Air.ToGaugeBar(valve.Cylinder.Pressure) > 1.5, "it holds until the release is pulled");
+    }
+
+    [Fact]
+    public void PullingTheReleaseOnACutOutCarVentsItAndItStaysReleased()
+    {
+        var (valve, pipe) = Charged();
+        valve.Isolated = true;
+        Hold(valve, pipe, 5, () => false, 30);
+        valve.PullRelease();
+        Assert.True(Hold(valve, pipe, 5, () => Air.ToGaugeBar(valve.Cylinder.Pressure) < 0.05, 60) < 60);
+        Assert.False(valve.IsolatedHolding);
+        Assert.True(valve.ReleaseValveOpen, "the pull is kept while cut out, so a save keeps it");
+        Hold(valve, pipe, 5, () => false, 120);
+        Assert.InRange(Air.ToGaugeBar(valve.Cylinder.Pressure), -0.01, 0.05);
+        Assert.InRange(Air.ToGaugeBar(valve.ControlReservoir.Pressure), -0.01, 0.05);
+    }
+
+    [Fact]
+    public void ACutOutCarCutBackInChargesAndWorksAsBefore()
+    {
+        var (valve, pipe) = Charged();
+        valve.Isolated = true;
+        Hold(valve, pipe, 5, () => false, 30);
+        valve.PullRelease();
+        Hold(valve, pipe, 5, () => false, 60);
+        valve.Isolated = false;
+        Assert.False(valve.ReleaseValveOpen);
+        Hold(valve, pipe, 5, () => false, 600);
+        Assert.InRange(Air.ToGaugeBar(valve.AuxiliaryReservoir.Pressure), 4.8, 5.05);
+        Assert.InRange(Air.ToGaugeBar(valve.Cylinder.Pressure), 0, 0.05);
+        Hold(valve, pipe, 3.5, () => false, 60);
+        Assert.True(Air.ToGaugeBar(valve.Cylinder.Pressure) > 3, "it brakes again once cut in");
     }
 }

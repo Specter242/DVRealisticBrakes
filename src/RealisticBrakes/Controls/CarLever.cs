@@ -180,6 +180,9 @@ namespace RealisticBrakes.Controls
                     if (valve == null)
                         return null;
                     var name = aar != null ? "Cut-out cock" : "Isolating cock";
+                    // Cut out, a European car stays braked by its control chamber's air until its release is pulled (tracker item 74).
+                    if (valve is UicDistributor cutOut && cutOut.IsolatedHolding)
+                        return $"{name}: closed (this car's brake cut out, still applied: pull the release)";
                     return valve.Isolated ? $"{name}: closed (this car's brake cut out)" : $"{name}: open (brake in)";
             }
         }

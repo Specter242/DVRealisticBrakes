@@ -41,7 +41,7 @@ public class CutInTests
     }
 
     [Fact]
-    public void AEuropeanCarsBleedPulledWhileCutOutIsForgotten()
+    public void AEuropeanCarsBleedPulledWhileCutOutIsForgottenOnceCutIn()
     {
         var rig = new Rig(5, BrakingMode.Passenger);
         rig.Run(2);
@@ -50,11 +50,16 @@ public class CutInTests
         valve.PullRelease();
         rig.Service(1.0);
         rig.Run(30);
-        Assert.False(valve.ReleaseValveOpen);
+        Assert.True(valve.ReleaseValveOpen);
 
-        // Cut in, it applies with the train and stays applied.
+        // Cut in, the pull is forgotten. Its control chamber was vented, so it charges to the reduced pipe and stays
+        // released; it brakes at the next reduction.
         valve.Isolated = false;
+        Assert.False(valve.ReleaseValveOpen);
+        rig.Run(60);
+        Assert.InRange(rig.Front.CylinderGauge / Air.Bar, 0, 0.1);
+        rig.Service(1.5);
         rig.Run(30);
-        Assert.InRange(rig.Front.CylinderGauge / Air.Bar, 1.5, 3.0);
+        Assert.True(rig.Front.CylinderGauge / Air.Bar > 0.5, $"cylinder {rig.Front.CylinderGauge / Air.Bar:F2} bar");
     }
 }

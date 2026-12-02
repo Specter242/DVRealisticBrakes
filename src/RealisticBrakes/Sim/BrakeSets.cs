@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using DV.Simulation.Brake;
 using HarmonyLib;
@@ -29,6 +30,18 @@ namespace RealisticBrakes.Sim
         // Bumped when the model comes back on, so every car is read afresh from the stock brake that ran meanwhile.
         private static int generation;
         private static bool stale;
+
+        // Bumped when a multiplayer session starts or ends so guest host-mirrored states clear in O(1).
+        internal static int MirrorGeneration { get; private set; }
+
+        /// <summary>Maximum age (s) of a host brake mirror sample before a guest falls back to local BrakeLine stepping.</summary>
+        internal const double MirrorStaleSeconds = 2.5;
+
+        /// <summary>Monotonic clock in seconds for host mirror freshness; overridden only by adapter checks.</summary>
+        internal static Func<double> MirrorClock { get; set; } = () => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+
+        /// <summary>Clears all guest host-mirrored brake states when a multiplayer session ends or resets.</summary>
+        public static void ClearHostMirrors() => MirrorGeneration++;
 
         // The car last found, and its air. The game asks after the same car
         // some ten times running in its tick (each stock air method, the
@@ -217,6 +230,21 @@ namespace RealisticBrakes.Sim
             }
             var kept = AirsFor(set);
             var line = kept.Line;
+            var airs = kept.Airs;
+            if (Net.IsGuest && AllFreshHostMirrored(airs, MirrorClock()))
+            {
+                // Complete, fresh host-authoritative mirror coverage for every car in this set: apply mirrored pressures,
+                // flows, rigging, and derived displays directly rather than advancing a diverging local BrakeLine.
+                // When any car lacks a fresh mirror, fall through to local BrakeLine stepping from current chamber pressures.
+                foreach (var air in airs)
+                {
+                    air.ApplyLatestMirrorToStock();
+                    air.Handled = true;
+                }
+                set.pipePressure = SetPressure(set, line);
+                TractionCuts.Update(airs);
+                return;
+            }
             var pumpSpeedUp = set.firstCar.gameParams?.CompressorProductionModifier ?? 1f;
             var pipe = line.Pipe;
             var frontHose = VentsThroughClosedCock(set.GetEndmost(front: true));
@@ -231,7 +259,6 @@ namespace RealisticBrakes.Sim
             pipe.RearOpen = rearOpen;
             changed |= VentFromOutside(set, line, dt);
 
-            var airs = kept.Airs;
             foreach (var air in airs)
                 changed |= air.BeforeStep(pumpSpeedUp);
             if (!changed && line.ChangeRate < SettledRate)
@@ -334,9 +361,40 @@ namespace RealisticBrakes.Sim
                 return;
             set.pipePressure = SetPressure(set, line);
             watches.GetOrCreateValue(set).Wrote(set.pipePressure, Time.frameCount);
+            if (Net.IsGuest && AllSetCarsFreshHostMirrored(set, MirrorClock())
+                && TryGet(set.cars[0], out var firstAir) && TryGet(set.cars[set.cars.Count - 1], out var lastAir))
+            {
+                var frontEnd = set.GetEndmost(front: true);
+                var rearEnd = set.GetEndmost(front: false);
+                if (frontEnd != null)
+                    frontEnd.exhaustFlow = frontEnd == firstAir.System.Front ? firstAir.MirrorFrontVent : firstAir.MirrorRearVent;
+                if (rearEnd != null)
+                    rearEnd.exhaustFlow = rearEnd == lastAir.System.Front ? lastAir.MirrorFrontVent : lastAir.MirrorRearVent;
+                return;
+            }
             // The stock flow is the pipe's fall, bar/s over 6; an open 25 mm end blows about 0.5 kg/s at first (inferred scale).
             set.GetEndmost(front: true).exhaustFlow = Mathf.Clamp01((float)line.Pipe.FrontVentFlow * 2f);
             set.GetEndmost(front: false).exhaustFlow = Mathf.Clamp01((float)line.Pipe.RearVentFlow * 2f);
+        }
+
+        private static bool AllFreshHostMirrored(CarAir[] airs, double now)
+        {
+            if (airs == null || airs.Length == 0)
+                return false;
+            for (var i = 0; i < airs.Length; i++)
+                if (airs[i] == null || !airs[i].HasFreshHostMirror(now))
+                    return false;
+            return true;
+        }
+
+        private static bool AllSetCarsFreshHostMirrored(Brakeset set, double now)
+        {
+            if (set == null || set.cars == null || set.cars.Count == 0)
+                return false;
+            for (var i = 0; i < set.cars.Count; i++)
+                if (!TryGet(set.cars[i], out var air) || !air.HasFreshHostMirror(now))
+                    return false;
+            return true;
         }
 
         /// <summary>Marks a set's cars as not run by the model this frame, so the stock brake runs them.</summary>

@@ -35,8 +35,8 @@ namespace RealisticBrakes.Controls
         /// </summary>
         public const double RemoteHold = 1.0;
 
-        /// <summary>The <see cref="NetActionKind.Bail"/> subs: a full bail (0), a graduated one of the value in <see cref="NetUnit"/>s, 0 for still held (1), and the lever let go (2).</summary>
-        public const byte FullBail = 0, GraduatedBail = 1, BailLetGo = 2;
+        /// <summary>The <see cref="NetActionKind.Bail"/> subs: a full bail (0), a graduated one of the value in <see cref="NetUnit"/>s, 0 for still held (1), the lever let go (2), and a host-relayed graduated amount without remote hold (3).</summary>
+        public const byte FullBail = 0, GraduatedBail = 1, BailLetGo = 2, GraduatedBailNoHold = 3;
 
         private const float SendEvery = 0.25f;
 

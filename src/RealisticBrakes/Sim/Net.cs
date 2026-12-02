@@ -62,6 +62,12 @@ namespace RealisticBrakes.Sim
 
         /// <summary>Per-frame maintenance for the session, such as expiring a missing join snapshot.</summary>
         void Tick();
+
+        /// <summary>Notifies the link that a car has registered/initialized on this client so pending config can replay.</summary>
+        void OnCarReady(TrainCar car);
+
+        /// <summary>Notifies the link that a car was reset/despawned so stale per-car tracking is cleaned up.</summary>
+        void ForgetCar(TrainCar car);
     }
 
  internal static class Net
@@ -92,6 +98,38 @@ namespace RealisticBrakes.Sim
         /// <summary>Per-frame maintenance for the active multiplayer link; nothing playing alone.</summary>
         public static void Tick() => Link?.Tick();
 
+        /// <summary>Applies a bail decision already ordered per holder by <see cref="BailOrderTracker"/>.</summary>
+        public static void ApplyBail(TrainCar car, BailDecision decision, byte value, byte player = 0)
+        {
+            if (car == null || car.brakeSystem == null || !Main.Active || decision == BailDecision.Drop)
+                return;
+            applying = true;
+            try
+            {
+                switch (decision)
+                {
+                    case BailDecision.LetGo:
+                        if (RemoveBailHolder(car, player))
+                            IndependentBailClick.LetGoConsist(car);
+                        break;
+                    case BailDecision.ApplyWithHold:
+                        AddBailHolder(car, player);
+                        IndependentBailClick.BailConsist(car, false, value * IndependentBailClick.NetUnit, IndependentBailClick.RemoteHold);
+                        break;
+                    case BailDecision.ApplyAmountOnly:
+                        IndependentBailClick.BailConsist(car, false, value * IndependentBailClick.NetUnit, 0.0);
+                        break;
+                    case BailDecision.ApplyFull:
+                        IndependentBailClick.BailConsist(car, false);
+                        break;
+                }
+            }
+            finally
+            {
+                applying = false;
+            }
+        }
+
         /// <summary>
         /// Does a player's (<paramref name="player"/>) <paramref name="action"/>
         /// here, as the host settled it; <paramref name="own"/> when it is this
@@ -121,11 +159,23 @@ namespace RealisticBrakes.Sim
                         if (!Main.Active)
                             break;
                         if (action.Sub == IndependentBailClick.BailLetGo)
-                            IndependentBailClick.LetGoConsist(car);
+                        {
+                            if (RemoveBailHolder(car, player))
+                                IndependentBailClick.LetGoConsist(car);
+                        }
                         else if (action.Sub == IndependentBailClick.GraduatedBail)
+                        {
+                            AddBailHolder(car, player);
                             IndependentBailClick.BailConsist(car, false, action.Value * IndependentBailClick.NetUnit, IndependentBailClick.RemoteHold);
+                        }
+                        else if (action.Sub == IndependentBailClick.GraduatedBailNoHold)
+                        {
+                            IndependentBailClick.BailConsist(car, false, action.Value * IndependentBailClick.NetUnit, 0.0);
+                        }
                         else
+                        {
                             IndependentBailClick.BailConsist(car, false);
+                        }
                         break;
                     case NetActionKind.HandleZone:
                         TrainBrakeHandle.SetRemoteZone(car, (HandleZone)action.Value, own ? TrainBrakeHandle.LocalHand : player);
@@ -185,6 +235,29 @@ namespace RealisticBrakes.Sim
         // let either of two holders' let-go end the other's hold, and a holder leaving the session left it draining).
         private static readonly Dictionary<TrainCar, HashSet<byte>> holders = new Dictionary<TrainCar, HashSet<byte>>();
 
+        // Who holds each engine's remote graduated bail-off from elsewhere, so disconnect releases it cleanly.
+        private static readonly Dictionary<TrainCar, HashSet<byte>> bailHolders = new Dictionary<TrainCar, HashSet<byte>>();
+
+        private static void AddBailHolder(TrainCar car, byte player)
+        {
+            if (car == null)
+                return;
+            if (!bailHolders.TryGetValue(car, out var set))
+                bailHolders[car] = set = new HashSet<byte>();
+            set.Add(player);
+        }
+
+        private static bool RemoveBailHolder(TrainCar car, byte player)
+        {
+            if (car == null || !bailHolders.TryGetValue(car, out var set))
+                return true;
+            set.Remove(player);
+            if (set.Count > 0)
+                return false;
+            bailHolders.Remove(car);
+            return true;
+        }
+
         private static void SetHold(TrainCar car, byte player, bool held)
         {
             if (!holders.TryGetValue(car, out var set))
@@ -222,6 +295,14 @@ namespace RealisticBrakes.Sim
                 ended.Add(new NetAction(car, NetActionKind.HandleZone, 0, (byte)HandleZone.Travel));
             foreach (var car in AdjustKey.ReleaseHands(player))
                 ended.Add(new NetAction(car, NetActionKind.Adjust, 0, 0));
+            foreach (var pair in new List<KeyValuePair<TrainCar, HashSet<byte>>>(bailHolders))
+                foreach (var holder in new List<byte>(pair.Value))
+                    if (player == null || holder == player)
+                    {
+                        if (RemoveBailHolder(pair.Key, holder))
+                            IndependentBailClick.LetGoConsist(pair.Key);
+                        ended.Add(new NetAction(pair.Key, NetActionKind.Bail, IndependentBailClick.BailLetGo, 0));
+                    }
             return ended;
         }
 
@@ -238,8 +319,11 @@ namespace RealisticBrakes.Sim
             {
                 levers.Remove(car);
                 holders.Remove(car);
+                bailHolders.Remove(car);
+                hostMirrors.Remove(car);
                 AdjustKey.Forget(car);
                 CabooseValve.Forget(car);
+                Link?.ForgetCar(car);
             }
             TrainBrakeHandle.Forget(system);
         }
@@ -252,9 +336,35 @@ namespace RealisticBrakes.Sim
         public static void EndSession()
         {
             ReleaseHands(null);
+            bailHolders.Clear();
             levers = new ConditionalWeakTable<TrainCar, Dictionary<CarLeverKind, byte>>();
+            hostMirrors = new ConditionalWeakTable<TrainCar, BoxedMirror>();
+            BrakeSets.ClearHostMirrors();
             HostSettings = null;
             warnedMismatch = null;
+        }
+
+        private sealed class BoxedMirror
+        {
+            public CarBrakeMirror State;
+            public double ReceivedAt;
+        }
+
+        // Latest validated host brake mirror per car so even a car whose CarAir is created after the first packet gets it immediately.
+        private static ConditionalWeakTable<TrainCar, BoxedMirror> hostMirrors = new ConditionalWeakTable<TrainCar, BoxedMirror>();
+
+        /// <summary>Stores and applies a validated host brake mirror for <paramref name="car"/> on a guest.</summary>
+        public static bool ApplyHostMirror(TrainCar car, in CarBrakeMirror state)
+        {
+            if (car == null || !state.IsValid())
+                return false;
+            var now = BrakeSets.MirrorClock();
+            var boxed = hostMirrors.GetOrCreateValue(car);
+            boxed.State = state;
+            boxed.ReceivedAt = now;
+            if (car.brakeSystem != null && BrakeSets.TryGet(car.brakeSystem, out var air))
+                return air.ApplyHostMirror(state, now);
+            return true;
         }
 
         // Each car's lever settings in the session, as last set by anyone.
@@ -265,6 +375,10 @@ namespace RealisticBrakes.Sim
         {
             if (air?.Car == null)
                 return;
+            Link?.OnCarReady(air.Car);
+            if (IsGuest && hostMirrors.TryGetValue(air.Car, out var mirror)
+                && (BrakeSets.MirrorClock() - mirror.ReceivedAt) <= BrakeSets.MirrorStaleSeconds)
+                air.ApplyHostMirror(mirror.State, mirror.ReceivedAt);
             if (holders.TryGetValue(air.Car, out var held))
                 air.RemoteReleaseHeld = held.Count > 0;
             if (!levers.TryGetValue(air.Car, out var settings))

@@ -401,6 +401,9 @@ for what it does.
   bleed handle text and the notices after a bail-off, reservoir draining,
   or the booklet button too; off, notices go to the log only. A warning
   that a multiplayer host runs another version still shows.
+- **Power cut and restored notices:** on by default. The notice when the
+  brakes cut a diesel's or electric's power, and when it comes back; off,
+  they go to the log only. The handle positions setting doesn't hide them.
 - **Brake pressure overlay** (off by default): for the train you're on:
   pipe, control (or, on American cars, emergency) reservoir, auxiliary
   reservoir, and cylinder, in gauge bar, plus status flags (`HB`,
@@ -434,8 +437,9 @@ for what it does.
 - **Multiplayer:** everyone in a session needs this mod. Guests use the
   host's brake settings for the session, and what anyone does to the car
   levers, a held bleed, a bail-off, a diesel handle's added notches, or a
-  caboose valve reaches everyone. The host's brakes run the physics. Not yet tried in a
-  session.
+  caboose valve reaches everyone. The host's brakes run the physics.
+  With the host and the guest both on 1.6.2 or later, the guest's brakes
+  and gauges follow the host's. Not yet tried in a session.
 
 ## Not yet
 

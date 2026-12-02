@@ -220,8 +220,26 @@ namespace RealisticBrakes.Core
         /// <summary>The empty/loaded lever.</summary>
         public LoadSetting Load { get; set; } = LoadSetting.Loaded;
 
-        /// <summary>Whether the isolating cock has cut the distributor out: the car runs unbraked and the pipe passes through.</summary>
-        public bool Isolated { get; set; }
+ public bool Isolated
+        {
+            get => isolated;
+            set
+            {
+                if (isolated == value)
+                    return;
+                isolated = value;
+                isolatedReleased = false;
+                releaseValveOpen = false;
+            }
+        }
+
+        private bool isolated;
+
+        // Cut out and its release pulled: the cylinder and the control chamber stay vented until it's cut in.
+        private bool isolatedReleased;
+
+        /// <summary>Cut out and still braked by the control chamber's air: the release wants pulling.</summary>
+        public bool IsolatedHolding => isolated && !isolatedReleased && Cylinder.Pressure - Air.Atmosphere > 0.05 * Air.Bar;
 
         /// <summary>The air taken from the pipe in the last step, kg/s.</summary>
         public double PipeDraw { get; private set; }
@@ -293,11 +311,16 @@ namespace RealisticBrakes.Core
         /// </summary>
         public void PullRelease() => releaseValveOpen = true;
 
-        /// <summary>Whether the release valve stands open from a pull, until the distributor lets go.</summary>
-        public bool ReleaseValveOpen => releaseValveOpen;
+        /// <summary>Whether the release valve stands open from a pull, until the distributor lets go; on a cut-out car, once pulled, until it's cut in.</summary>
+        public bool ReleaseValveOpen => releaseValveOpen || (isolated && isolatedReleased);
 
         /// <summary>Restores the release valve, as saved (a review, 2026-10-27: a car saved mid-release stayed applied).</summary>
-        public void RestoreReleaseValve(bool open) => releaseValveOpen = open;
+        public void RestoreReleaseValve(bool open)
+        {
+            releaseValveOpen = open;
+            if (isolated && open)
+                isolatedReleased = true;
+        }
 
         /// <summary>The release valve held open (a long pull): the auxiliary reservoir drains too, taking the car off air.</summary>
         public bool ReleaseHeld { get; set; }
@@ -312,14 +335,27 @@ namespace RealisticBrakes.Core
             var exhausted = 0.0;
             FillFlow = 0;
             ChargeFlow = 0;
-            if (Isolated)
+            if (isolated)
             {
                 Applied = false;
-                // Released, the release valve closes by itself: a pull on a cut-out car isn't kept for when it's cut in.
-                releaseValveOpen = false;
                 TargetCylinder = 0;
-                exhausted += spec.IsolatedVent.Vent(Cylinder, dt);
+                // A pull, short or held, vents the cylinder and the control chamber for as long as the car stays cut out.
+                if (releaseValveOpen || ReleaseHeld)
+                    isolatedReleased = true;
+                releaseValveOpen = false;
+                // The isolating cock opens the auxiliary reservoir to the air through the release valve's port.
+                exhausted += spec.ReleaseValve.Vent(AuxiliaryReservoir, dt);
                 exhausted += spec.IsolatedVent.Vent(QuickServiceChamber, dt);
+                if (isolatedReleased)
+                {
+                    exhausted += spec.ReleaseValve.Vent(ControlReservoir, dt);
+                    exhausted += spec.IsolatedVent.Vent(Cylinder, dt);
+                }
+                else if (ControlReservoir.Pressure > Cylinder.Pressure)
+                {
+                    var moved = spec.IsolatedVent.PassOneWay(ControlReservoir, Cylinder, dt);
+                    FillFlow = moved / dt;
+                }
                 PipeDraw = 0;
                 ExhaustFlow = exhausted / dt;
                 return;

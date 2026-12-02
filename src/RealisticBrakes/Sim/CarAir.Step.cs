@@ -299,6 +299,230 @@ namespace RealisticBrakes.Sim
             ExhaustFlow = (float)exhaust * StockFlowPerKgPerSecond;
         }
 
+        private int hostMirrorGeneration = -1;
+        private double hostMirrorAt = double.NegativeInfinity;
+        private CarBrakeMirror hostMirror;
+
+        /// <summary>Whether this car currently has a fresh host-mirrored brake state as of <paramref name="now"/>.</summary>
+        public bool HasFreshHostMirror(double now) =>
+            hostMirrorGeneration == BrakeSets.MirrorGeneration
+            && hostMirrorGeneration >= 0
+            && (now - hostMirrorAt) <= BrakeSets.MirrorStaleSeconds;
+
+        /// <summary>Whether this car is currently displaying host-mirrored pressures and flows on a multiplayer guest.</summary>
+        public bool HasHostMirror => HasFreshHostMirror(BrakeSets.MirrorClock());
+
+        /// <summary>End-hose exhaust flows (0..1) from the latest host mirror, for sound and spray on guests.</summary>
+        public float MirrorFrontVent => HasHostMirror ? CarBrakeMirror.UnquantizeVent(hostMirror.FrontVentFlow) : 0f;
+        public float MirrorRearVent => HasHostMirror ? CarBrakeMirror.UnquantizeVent(hostMirror.RearVentFlow) : 0f;
+
+        /// <summary>Clears any host mirror held on this car.</summary>
+        public void ClearHostMirror()
+        {
+            hostMirrorGeneration = -1;
+            hostMirrorAt = double.NegativeInfinity;
+        }
+
+ public CarBrakeMirror CaptureHostMirror()
+        {
+            var flags = IsVacuum ? CarBrakeMirrorFlags.IsVacuum : CarBrakeMirrorFlags.None;
+            var pipePa = (float)Brake.PipeSection.Pressure;
+            var valve = Brake.Valve;
+            var engine = Brake.Locomotive;
+            var vacuumEngine = Brake.VacuumEngine;
+            var vacuumCylinder = Brake.VacuumCylinder;
+
+            var cylinderPa = valve != null ? (float)valve.Cylinder.Pressure
+                : engine != null ? (float)engine.Cylinder.Pressure
+                : vacuumEngine != null ? (float)vacuumEngine.Cylinder.Pressure
+                : (float)Air.Atmosphere;
+            var auxPa = valve != null ? (float)valve.AuxiliaryReservoir.Pressure
+                : vacuumCylinder != null ? (float)vacuumCylinder.Chamber.Pressure
+                : engine != null ? (float)engine.Distributor.AuxiliaryReservoir.Pressure
+                : pipePa;
+            var controlPa = Brake.Distributor != null ? (float)Brake.Distributor.ControlReservoir.Pressure
+                : engine != null ? (float)engine.Distributor.ControlReservoir.Pressure
+                : auxPa;
+
+            var equalizingPa = 0f;
+            if (engine?.DriverValve != null)
+            {
+                flags |= CarBrakeMirrorFlags.HasEqualizing;
+                equalizingPa = (float)engine.DriverValve.EqualizingReservoir.Pressure;
+            }
+
+            var mainResPa = 0f;
+            var mr = engine?.MainReservoir ?? vacuumEngine?.MainReservoir;
+            if (mr != null)
+            {
+                flags |= CarBrakeMirrorFlags.HasMainRes;
+                mainResPa = (float)mr.Pressure;
+            }
+
+            var steamBrakePa = 0f;
+            var ejectorSupply = 0f;
+            var steamFlow = 0f;
+            if (vacuumEngine != null)
+            {
+                ejectorSupply = Mathf.Clamp01((float)vacuumEngine.Supply);
+                if (vacuumEngine.PumpOn)
+                    flags |= CarBrakeMirrorFlags.EjectorPumpOn;
+                if (vacuumEngine.CutIn)
+                    flags |= CarBrakeMirrorFlags.VacuumCutIn;
+                if (vacuumEngine.CutIn && vacuumEngine.Position == VacuumValvePosition.Release)
+                    flags |= CarBrakeMirrorFlags.EjectorLargeOn;
+                if (vacuumEngine.Spec.SteamBrake)
+                {
+                    flags |= CarBrakeMirrorFlags.HasSteamBrake;
+                    steamBrakePa = Mathf.Max(0f, (float)vacuumEngine.SteamBrakePressure);
+                    steamFlow = Mathf.Max(0f, (float)vacuumEngine.SteamFlow);
+                }
+            }
+
+            var frontVent = System?.Front != null ? CarBrakeMirror.QuantizeVent(System.Front.exhaustFlow) : (byte)0;
+            var rearVent = System?.Rear != null ? CarBrakeMirror.QuantizeVent(System.Rear.exhaustFlow) : (byte)0;
+
+            return new CarBrakeMirror(
+                ClampPressure(pipePa),
+                ClampPressure(cylinderPa),
+                ClampPressure(auxPa),
+                ClampPressure(controlPa),
+                ClampPressure(equalizingPa),
+                ClampPressure(mainResPa),
+                ClampPressure(steamBrakePa),
+                ClampFlow(PipeFlow),
+                ClampFlow(ExhaustFlow),
+                ejectorSupply,
+                ClampFlow(steamFlow),
+                frontVent,
+                rearVent,
+                flags);
+        }
+
+        private static float ClampPressure(float pa) =>
+            float.IsNaN(pa) || float.IsInfinity(pa) ? 0f : Mathf.Clamp(pa, 0f, CarBrakeMirror.MaxPressurePa);
+
+        private static float ClampFlow(float flow) =>
+            float.IsNaN(flow) || float.IsInfinity(flow) ? 0f : Mathf.Clamp(flow, -CarBrakeMirror.MaxFlow, CarBrakeMirror.MaxFlow);
+
+        /// <summary>Applies a validated host-mirrored brake state to this car's model chambers and stock fields on a guest.</summary>
+        public bool ApplyHostMirror(in CarBrakeMirror state) => ApplyHostMirror(state, BrakeSets.MirrorClock());
+
+        /// <summary>Applies a validated host-mirrored brake state recorded at <paramref name="receivedAt"/>.</summary>
+        public bool ApplyHostMirror(in CarBrakeMirror state, double receivedAt)
+        {
+            if (!state.IsValid())
+                return false;
+            hostMirror = state;
+            hostMirrorGeneration = BrakeSets.MirrorGeneration;
+            hostMirrorAt = receivedAt;
+            ApplyLatestMirrorToStock();
+            return true;
+        }
+
+        /// <summary>Writes the latest host mirror into the car's chambers, flows, rigging, and stock brake fields without running local air physics.</summary>
+        public void ApplyLatestMirrorToStock()
+        {
+            if (!HasHostMirror)
+                return;
+            var state = hostMirror;
+            var bs = System;
+            Brake.PipeSection.Pressure = state.PipePa;
+
+            var valve = Brake.Valve;
+            if (valve != null)
+            {
+                valve.Cylinder.Pressure = state.CylinderPa;
+                valve.AuxiliaryReservoir.Pressure = state.AuxPa;
+                if (Brake.Distributor != null)
+                    Brake.Distributor.ControlReservoir.Pressure = state.ControlPa;
+                if (bs != null)
+                {
+                    bs.auxReservoirPressure = Bar(Stock(state.AuxPa));
+                    bs.controlReservoirPressure = Bar(Stock(Brake.Distributor != null ? state.ControlPa : state.AuxPa));
+                    bs.brakeCylinderPressureUnsmoothed = Bar(state.CylinderPa);
+                }
+            }
+            else if (Brake.VacuumCylinder != null)
+            {
+                Brake.VacuumCylinder.Chamber.Pressure = state.AuxPa;
+                if (bs != null)
+                {
+                    bs.auxReservoirPressure = Bar(Stock(state.AuxPa));
+                    bs.controlReservoirPressure = Bar(Stock(state.AuxPa));
+                    bs.brakeCylinderPressureUnsmoothed = Bar(state.CylinderPa);
+                }
+            }
+
+            var engine = Brake.Locomotive;
+            if (engine != null)
+            {
+                engine.Cylinder.Pressure = state.CylinderPa;
+                engine.Distributor.AuxiliaryReservoir.Pressure = state.AuxPa;
+                engine.Distributor.ControlReservoir.Pressure = state.ControlPa;
+                if (state.HasMainRes)
+                    engine.MainReservoir.Pressure = state.MainResPa;
+                if (engine.DriverValve != null)
+                {
+                    if (state.HasEqualizing)
+                        engine.DriverValve.EqualizingReservoir.Pressure = state.EqualizingPa;
+                    if (bs != null)
+                        engine.DriverValve.CutIn = bs.trainBrakeCutout;
+                }
+                if (bs != null)
+                {
+                    bs.auxReservoirPressure = Bar(state.AuxPa);
+                    bs.controlReservoirPressure = Bar(state.ControlPa);
+                    bs.brakeCylinderPressureUnsmoothed = Bar(state.CylinderPa);
+                    if (state.HasMainRes)
+                    {
+                        var mr = WriteMainReservoir(engine.MainReservoir);
+                        var setting = engine.GovernorSetting(Brake.PipeSection);
+                        var on = double.IsNaN(setting) ? bs.compressorActivationPressure : Bar(Air.Atmosphere + setting - engine.Spec.GovernorDifferential);
+                        var off = double.IsNaN(setting) ? MainReservoirCeiling : Mathf.Min(MainReservoirCeiling, Bar(Air.Atmosphere + setting));
+                        if (!bs.compressorActivationSignal && mr < on)
+                            bs.ToggleCompressorActivationSignal();
+                        else if (bs.compressorActivationSignal && mr >= off)
+                            bs.ToggleCompressorActivationSignal();
+                    }
+                }
+            }
+
+            var vacuumEngine = Brake.VacuumEngine;
+            if (vacuumEngine != null)
+            {
+                vacuumEngine.MirrorState(
+                    state.CylinderPa,
+                    state.HasMainRes ? state.MainResPa : 0,
+                    state.HasSteamBrake ? state.SteamBrakePa : 0,
+                    state.EjectorSupply,
+                    state.EjectorPumpOn,
+                    state.EjectorLargeOn,
+                    state.VacuumCutIn,
+                    state.SteamFlow);
+                if (bs != null)
+                {
+                    bs.auxReservoirPressure = PipeBar;
+                    bs.controlReservoirPressure = PipeBar;
+                    bs.brakeCylinderPressureUnsmoothed = Bar(state.CylinderPa);
+                    if (state.HasMainRes && vacuumEngine.MainReservoir != null)
+                        WriteMainReservoir(vacuumEngine.MainReservoir);
+                    var pumpWanted = !vacuumEngine.Spec.SteamBrake;
+                    if (bs.compressorActivationSignal != pumpWanted)
+                        bs.ToggleCompressorActivationSignal();
+                }
+            }
+
+            ApplyRigging();
+            // Keep the local line marked dirty while mirrored so the first fallback tick after coverage lapses
+            // always advances BrakeLine and recomputes ChangeRate from the latest mirrored chamber pressures.
+            Touch();
+            PipeFlow = state.PipeFlow;
+            ExhaustFlow = state.ExhaustFlow;
+            if (bs != null)
+                bs.brakePipePressure = PipeBar;
+        }
+
         /// <summary>Writes the model's main reservoir to the stock field, telling its readers when it moved; returns it, bar absolute.</summary>
         private float WriteMainReservoir(Chamber reservoir)
         {

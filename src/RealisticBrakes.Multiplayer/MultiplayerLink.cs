@@ -60,7 +60,17 @@ namespace RealisticBrakes.Sim
         // How long a guest waits for the host's join snapshot after world load before falling back to live updates.
         private const double JoinTimeoutSeconds = 15.0;
 
+        // How often the host samples changed car brake states for mirror-capable guests, and full heartbeat interval, in s.
+        private const double MirrorIntervalSeconds = 0.1;
+        private const double MirrorHeartbeatSeconds = 1.0;
+
+        internal const byte SyncCapMirror = 1 << 0;
+        internal const byte LocalSyncCaps = SyncCapMirror;
+
         private uint sequence;
+        private uint mirrorSequence;
+        private double lastMirrorAt = double.NegativeInfinity;
+        private double lastMirrorHeartbeatAt = double.NegativeInfinity;
 
         // Monotonic clock in seconds; overridden only by adapter checks to verify timeout expiry without sleeping.
         internal Func<double> Clock { get; set; } = () => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
@@ -83,15 +93,47 @@ namespace RealisticBrakes.Sim
         // On the host: the newest sequence number from each guest for each car's control, in that guest's numbering.
         private readonly Dictionary<(byte Sender, ushort NetId, byte Kind, byte Sub), uint> fromGuests = new Dictionary<(byte, ushort, byte, byte), uint>();
 
+        // On the host: per-holder graduated bail ordering so delayed heartbeats after let-go never reinstate remote hold.
+        private readonly BailOrderTracker hostBailOrder = new BailOrderTracker();
+
         // On the host: guests that acknowledged a JoinPacket carrying a build flavor and therefore have SettingsPacket registered.
         private readonly HashSet<byte> settingsCapable = new HashSet<byte>();
 
+        // On the host: guests that advertised BrakeMirrorPacket support in their SettingsPacket ack.
+        private readonly HashSet<byte> mirrorCapable = new HashSet<byte>();
+        private readonly Dictionary<ushort, CarBrakeMirror> lastMirrored = new Dictionary<ushort, CarBrakeMirror>();
+
         // On the host: sequence number when JoinPacket was sent to each guest, and when host model settings last changed.
         private readonly Dictionary<byte, uint> joinSentAt = new Dictionary<byte, uint>();
+        private bool hasSettingsChanged;
         private uint settingsChangedAt;
 
         // On a guest: the newest of the host's sequence numbers for each car's control; a bleed or Angleichen hold's for each holder.
         private readonly Dictionary<(ushort NetId, byte Kind, byte Sub, byte Holder), uint> fromHost = new Dictionary<(ushort, byte, byte, byte), uint>();
+
+        // On a guest: per-holder graduated bail ordering, out-of-order brake mirror guard, and unresolved late-car state store.
+        private readonly BailOrderTracker guestBailOrder = new BailOrderTracker();
+        private readonly BrakeMirrorOrder mirrorOrder = new BrakeMirrorOrder();
+        private readonly PendingNetStateStore<ActionPacket> pendingStates = new PendingNetStateStore<ActionPacket>();
+
+        // Remembered NetId<->TrainCar bindings so ForgetCar can still clear state even after Multiplayer removes its reverse lookup,
+        // last known GUID per NetId so replacement cars clear stale watermarks, and per-NetId sequence floor on guests.
+        private readonly Dictionary<TrainCar, ushort> knownNetIdByCar = new Dictionary<TrainCar, ushort>();
+        private readonly Dictionary<ushort, TrainCar> knownCarByNetId = new Dictionary<ushort, TrainCar>();
+        private readonly Dictionary<ushort, Guid> lastGuidByNetId = new Dictionary<ushort, Guid>();
+        private readonly Dictionary<ushort, uint> carResetFloor = new Dictionary<ushort, uint>();
+        private bool hasHighestHostSeq;
+        private uint highestHostSeq;
+
+        // Testable car lookup hooks (defaulting to MultiplayerAPI.Instance).
+        internal Func<ushort, (bool Found, TrainCar Car)> ResolveCar { get; set; } = DefaultResolveCar;
+        internal Func<TrainCar, (bool Found, ushort NetId)> ResolveNetId { get; set; } = DefaultResolveNetId;
+
+        private static (bool, TrainCar) DefaultResolveCar(ushort netId) =>
+            TryGetCar(netId, out var car) ? (true, car) : (false, null);
+
+        private static (bool, ushort) DefaultResolveNetId(TrainCar car) =>
+            TryGetNetId(car, out var netId) ? (true, netId) : (false, (ushort)0);
 
         // The server whose players' comings and goings are followed, so a restart doesn't follow them twice.
         private IServer followed;
@@ -104,10 +146,94 @@ namespace RealisticBrakes.Sim
         private bool snapshotReceived;
         private bool joinTimedOut;
         private double waitingSince = double.NaN;
+        private bool hasSnapshot;
         private uint snapshot;
         private bool hasSettings;
         private uint settingsSequence;
         private readonly Dictionary<(ushort NetId, byte Kind, byte Sub, byte Holder), ActionPacket> early = new Dictionary<(ushort, byte, byte, byte), ActionPacket>();
+
+        private static bool Newer(uint a, uint b) => BrakeMirrorOrder.Newer(a, b);
+        private static int CompareSerial(uint a, uint b) => a == b ? 0 : Newer(a, b) ? 1 : -1;
+        private static bool IsCarReady(TrainCar car) => car != null && car.brakeSystem != null;
+
+        private void NoteHostSeq(uint seq)
+        {
+            if (!hasHighestHostSeq || Newer(seq, highestHostSeq))
+            {
+                hasHighestHostSeq = true;
+                highestHostSeq = seq;
+            }
+        }
+
+        private bool BelowResetFloor(ushort netId, uint seq) =>
+            carResetFloor.TryGetValue(netId, out var floor) && !Newer(seq, floor);
+
+        private static bool MatchesCarGuid(Guid packetGuid, TrainCar car)
+        {
+            if (packetGuid == Guid.Empty)
+                return true;
+            var expected = GuidOf(car);
+            return expected.HasValue && expected.Value == packetGuid;
+        }
+
+        private void ClearFromHostAndEarly(ushort netId)
+        {
+            foreach (var key in fromHost.Keys.Where(k => k.NetId == netId).ToList())
+                fromHost.Remove(key);
+            foreach (var key in early.Keys.Where(k => k.NetId == netId).ToList())
+                early.Remove(key);
+        }
+
+        private void ClearPerCarHostState(ushort netId)
+        {
+            pendingStates.ForgetCar(netId);
+            guestBailOrder.ForgetCar(netId);
+            hostBailOrder.ForgetCar(netId);
+            lastMirrored.Remove(netId);
+            ClearFromHostAndEarly(netId);
+        }
+
+        private void TrackKnownCar(ushort netId, TrainCar car)
+        {
+            if (car == null)
+                return;
+            var guid = GuidOf(car);
+            if (knownCarByNetId.TryGetValue(netId, out var previous) && !ReferenceEquals(previous, car))
+            {
+                knownNetIdByCar.Remove(previous);
+                ClearPerCarHostState(netId);
+            }
+            else if (guid.HasValue && lastGuidByNetId.TryGetValue(netId, out var prevGuid) && prevGuid != guid.Value)
+            {
+                // A different car GUID took over this NetId after despawn: drop stale per-control watermarks
+                // while letting ApplyPendingForCar filter queued entries by CarGuid.
+                guestBailOrder.ForgetCar(netId);
+                hostBailOrder.ForgetCar(netId);
+                lastMirrored.Remove(netId);
+                ClearFromHostAndEarly(netId);
+            }
+            if (knownNetIdByCar.TryGetValue(car, out var oldNetId) && oldNetId != netId)
+                if (knownCarByNetId.TryGetValue(oldNetId, out var oldCar) && ReferenceEquals(oldCar, car))
+                    knownCarByNetId.Remove(oldNetId);
+            knownCarByNetId[netId] = car;
+            knownNetIdByCar[car] = netId;
+            if (guid.HasValue)
+                lastGuidByNetId[netId] = guid.Value;
+        }
+
+        private bool TryFindNetId(TrainCar car, out ushort netId)
+        {
+            if (car != null && knownNetIdByCar.TryGetValue(car, out netId))
+                return true;
+            var resolved = ResolveNetId(car);
+            if (resolved.Found)
+            {
+                netId = resolved.NetId;
+                return true;
+            }
+            netId = 0;
+            return false;
+        }
 
         /// <summary>Links the mod to the Multiplayer mod's sessions, as they start and stop.</summary>
         public static void Start()
@@ -134,7 +260,13 @@ namespace RealisticBrakes.Sim
                 return;
             var packet = new ActionPacket
             {
-                NetId = netId, Kind = (byte)action.Kind, Sub = action.Sub, Value = action.Value, Player = LocalPlayer, Sequence = ++sequence,
+                NetId = netId,
+                Kind = (byte)action.Kind,
+                Sub = action.Sub,
+                Value = action.Value,
+                Player = LocalPlayer,
+                Sequence = unchecked(++sequence),
+                CarGuid = GuidOf(action.Car) ?? Guid.Empty,
             };
             var server = MultiplayerAPI.Server;
             var client = MultiplayerAPI.Client;
@@ -153,7 +285,8 @@ namespace RealisticBrakes.Sim
             var server = MultiplayerAPI.Server;
             if (server == null || Main.Settings == null)
                 return;
-            var packet = SettingsPacket.Local(++sequence);
+            var packet = SettingsPacket.Local(unchecked(++sequence));
+            hasSettingsChanged = true;
             settingsChangedAt = packet.Sequence;
             if (settingsCapable.Count == 0)
                 return;
@@ -162,18 +295,61 @@ namespace RealisticBrakes.Sim
                     server.SendSerializablePacketToPlayer(packet, player, true);
         }
 
-        public void Tick() => CheckJoinTimeout();
+        public void Tick()
+        {
+            CheckJoinTimeout();
+            if (MultiplayerAPI.Server != null)
+                BroadcastBrakeMirrors();
+            else if (pendingStates.PendingCarCount > 0)
+                FlushPendingStates();
+        }
+
+        public void OnCarReady(TrainCar car)
+        {
+            if (!IsCarReady(car) || MultiplayerAPI.Server != null)
+                return;
+            var resolved = ResolveNetId(car);
+            if (!resolved.Found)
+                return;
+            TrackKnownCar(resolved.NetId, car);
+            ApplyPendingForCar(resolved.NetId, car);
+        }
+
+        public void ForgetCar(TrainCar car)
+        {
+            if (car == null)
+                return;
+            var foundNetId = TryFindNetId(car, out var netId);
+            knownNetIdByCar.Remove(car);
+            if (foundNetId)
+            {
+                if (knownCarByNetId.TryGetValue(netId, out var current) && ReferenceEquals(current, car))
+                    knownCarByNetId.Remove(netId);
+                ClearPerCarHostState(netId);
+                if (hasHighestHostSeq)
+                    carResetFloor[netId] = highestHostSeq;
+            }
+        }
 
         internal bool ShouldSendSettingsTo(byte playerId, bool isHost) =>
             !isHost && settingsCapable.Contains(playerId);
 
+        internal bool ShouldSendMirrorTo(byte playerId, bool isHost) =>
+            !isHost && mirrorCapable.Contains(playerId);
+
         internal static bool ShouldAckJoin(JoinPacket packet) =>
             packet != null && !string.IsNullOrEmpty(packet.Flavor);
 
-        internal bool TryRecordSettingsAck(byte playerId, out uint catchUpSequence)
+        internal bool TryRecordSettingsAck(byte playerId, out uint catchUpSequence) =>
+            TryRecordSettingsAckWithCaps(playerId, 0, out catchUpSequence);
+
+        internal bool TryRecordSettingsAckWithCaps(byte playerId, byte syncCaps, out uint catchUpSequence)
         {
             settingsCapable.Add(playerId);
-            if (settingsChangedAt > 0 && (!joinSentAt.TryGetValue(playerId, out var sentAt) || settingsChangedAt > sentAt))
+            if ((syncCaps & SyncCapMirror) != 0)
+                mirrorCapable.Add(playerId);
+            var changed = hasSettingsChanged || settingsChangedAt != 0;
+            if (changed && (!joinSentAt.TryGetValue(playerId, out var sentAt) || Newer(settingsChangedAt, sentAt)))
             {
                 catchUpSequence = settingsChangedAt;
                 return true;
@@ -185,6 +361,8 @@ namespace RealisticBrakes.Sim
         internal void ForgetGuest(byte player)
         {
             settingsCapable.Remove(player);
+            mirrorCapable.Remove(player);
+            hostBailOrder.ForgetHolder(player);
             joinSentAt.Remove(player);
             foreach (var key in fromGuests.Keys.Where(k => k.Sender == player).ToList())
                 fromGuests.Remove(key);
@@ -193,8 +371,20 @@ namespace RealisticBrakes.Sim
         private void OnServerStarted(IServer server)
         {
             fromGuests.Clear();
+            hostBailOrder.Clear();
             settingsCapable.Clear();
+            mirrorCapable.Clear();
+            lastMirrored.Clear();
+            knownNetIdByCar.Clear();
+            knownCarByNetId.Clear();
+            lastGuidByNetId.Clear();
+            carResetFloor.Clear();
+            hasHighestHostSeq = false;
+            highestHostSeq = 0;
+            lastMirrorAt = double.NegativeInfinity;
+            lastMirrorHeartbeatAt = double.NegativeInfinity;
             joinSentAt.Clear();
+            hasSettingsChanged = false;
             settingsChangedAt = 0;
             if (ReferenceEquals(server, followed))
                 return;
@@ -215,7 +405,7 @@ namespace RealisticBrakes.Sim
         {
             if (sender == null)
                 return;
-            if (TryRecordSettingsAck(sender.PlayerId, out var catchUp))
+            if (TryRecordSettingsAckWithCaps(sender.PlayerId, packet?.SyncCaps ?? 0, out var catchUp))
                 MultiplayerAPI.Server?.SendSerializablePacketToPlayer(SettingsPacket.Local(catchUp), sender, true);
         }
 
@@ -224,10 +414,16 @@ namespace RealisticBrakes.Sim
             ForgetGuest(player);
             // The guests hear the hands come off too.
             foreach (var action in Net.ReleaseHands(player))
-                if (TryGetNetId(action.Car, out var netId))
+                if (TryFindNetId(action.Car, out var netId))
                     server.SendSerializablePacketToAll(new ActionPacket
                     {
-                        NetId = netId, Kind = (byte)action.Kind, Sub = action.Sub, Value = action.Value, Player = player, Sequence = ++sequence,
+                        NetId = netId,
+                        Kind = (byte)action.Kind,
+                        Sub = action.Sub,
+                        Value = action.Value,
+                        Player = player,
+                        Sequence = unchecked(++sequence),
+                        CarGuid = GuidOf(action.Car) ?? Guid.Empty,
                     }, true, true);
         }
 
@@ -237,16 +433,28 @@ namespace RealisticBrakes.Sim
             client.RegisterSerializablePacket<ActionPacket>(OnClientAction);
             client.RegisterSerializablePacket<JoinPacket>(OnJoin);
             client.RegisterSerializablePacket<SettingsPacket>(OnSettings);
+            client.RegisterSerializablePacket<BrakeMirrorPacket>(OnBrakeMirror);
         }
 
         internal void BeginClientWait()
         {
             fromHost.Clear();
+            guestBailOrder.Clear();
+            mirrorOrder.Clear();
+            pendingStates.Clear();
+            knownNetIdByCar.Clear();
+            knownCarByNetId.Clear();
+            lastGuidByNetId.Clear();
+            carResetFloor.Clear();
+            hasHighestHostSeq = false;
+            highestHostSeq = 0;
+            BrakeSets.ClearHostMirrors();
             joined = false;
             waitingForJoin = true;
             snapshotReceived = false;
             joinTimedOut = false;
             waitingSince = double.NaN;
+            hasSnapshot = false;
             snapshot = 0;
             hasSettings = false;
             settingsSequence = 0;
@@ -257,14 +465,30 @@ namespace RealisticBrakes.Sim
         {
             fromGuests.Clear();
             fromHost.Clear();
+            hostBailOrder.Clear();
+            guestBailOrder.Clear();
+            mirrorOrder.Clear();
+            pendingStates.Clear();
+            knownNetIdByCar.Clear();
+            knownCarByNetId.Clear();
+            lastGuidByNetId.Clear();
+            carResetFloor.Clear();
+            hasHighestHostSeq = false;
+            highestHostSeq = 0;
             settingsCapable.Clear();
+            mirrorCapable.Clear();
+            lastMirrored.Clear();
+            lastMirrorAt = double.NegativeInfinity;
+            lastMirrorHeartbeatAt = double.NegativeInfinity;
             joinSentAt.Clear();
+            hasSettingsChanged = false;
             settingsChangedAt = 0;
             joined = false;
             waitingForJoin = false;
             snapshotReceived = false;
             joinTimedOut = false;
             waitingSince = double.NaN;
+            hasSnapshot = false;
             snapshot = 0;
             hasSettings = false;
             settingsSequence = 0;
@@ -274,33 +498,99 @@ namespace RealisticBrakes.Sim
         }
 
         // A guest's action: done here, the physics' side, and sent to every guest in the host's order.
-        private void OnServerAction(ActionPacket packet, IPlayer sender)
+        internal void OnServerAction(ActionPacket packet, IPlayer sender)
         {
             var server = MultiplayerAPI.Server;
-            if (server == null || !TryGetCar(packet.NetId, out var car) || !FreshFromGuest(sender.PlayerId, packet))
+            if (server == null || packet == null || sender == null)
                 return;
-            Net.Apply(new NetAction(car, (NetActionKind)packet.Kind, packet.Sub, packet.Value), sender.PlayerId);
-            packet.Player = sender.PlayerId;
-            packet.Sequence = ++sequence;
             if (packet.Kind == (byte)NetActionKind.Bail)
-                server.SendSerializablePacketToAll(packet, true, true, sender);
-            else
-                server.SendSerializablePacketToAll(packet, true, true);
+            {
+                if (TryHandleGuestBail(packet, sender.PlayerId, out var relayedBail))
+                    server.SendSerializablePacketToAll(relayedBail, true, true, sender);
+                return;
+            }
+            if (TryHandleGuestAction(packet, sender.PlayerId, out var relayed))
+                server.SendSerializablePacketToAll(relayed, true, true);
+        }
+
+        internal bool TryHandleGuestAction(ActionPacket packet, byte senderId, out ActionPacket relayed)
+        {
+            relayed = null;
+            if (packet == null || packet.Kind == (byte)NetActionKind.Bail)
+                return false;
+            var resolved = ResolveCar(packet.NetId);
+            if (!resolved.Found)
+                return false;
+            var car = resolved.Car;
+            if (!MatchesCarGuid(packet.CarGuid, car))
+                return false;
+            TrackKnownCar(packet.NetId, car);
+            if (!FreshFromGuest(senderId, packet))
+                return false;
+            Net.Apply(new NetAction(car, (NetActionKind)packet.Kind, packet.Sub, packet.Value), senderId);
+            relayed = new ActionPacket
+            {
+                NetId = packet.NetId,
+                Kind = packet.Kind,
+                Sub = packet.Sub,
+                Value = packet.Value,
+                Player = senderId,
+                Sequence = unchecked(++sequence),
+                CarGuid = GuidOf(car) ?? Guid.Empty,
+            };
+            return true;
+        }
+
+        internal bool TryHandleGuestBail(ActionPacket packet, byte senderId, out ActionPacket relayed)
+        {
+            relayed = null;
+            if (packet == null || packet.Kind != (byte)NetActionKind.Bail)
+                return false;
+            var resolved = ResolveCar(packet.NetId);
+            if (!resolved.Found)
+                return false;
+            var car = resolved.Car;
+            if (!MatchesCarGuid(packet.CarGuid, car))
+                return false;
+            TrackKnownCar(packet.NetId, car);
+            var decision = hostBailOrder.Classify(packet.NetId, senderId, packet.Sub, packet.Value, packet.Sequence,
+                IndependentBailClick.FullBail, IndependentBailClick.GraduatedBail, IndependentBailClick.BailLetGo, IndependentBailClick.GraduatedBailNoHold);
+            if (decision == BailDecision.Drop)
+                return false;
+            Net.ApplyBail(car, decision, packet.Value, senderId);
+            var sub = decision == BailDecision.ApplyAmountOnly ? IndependentBailClick.GraduatedBailNoHold
+                : decision == BailDecision.LetGo ? IndependentBailClick.BailLetGo
+                : packet.Sub;
+            var value = decision == BailDecision.LetGo ? (byte)0 : packet.Value;
+            relayed = new ActionPacket
+            {
+                NetId = packet.NetId,
+                Kind = packet.Kind,
+                Sub = sub,
+                Value = value,
+                Player = senderId,
+                Sequence = unchecked(++sequence),
+                CarGuid = GuidOf(car) ?? Guid.Empty,
+            };
+            return true;
         }
 
         // A state the host settled (the host's own client has done it already), kept until the host's snapshot has come.
         private void OnClientAction(ActionPacket packet)
         {
-            if (MultiplayerAPI.Server != null)
+            if (MultiplayerAPI.Server != null || packet == null)
                 return;
+            NoteHostSeq(packet.Sequence);
             if (!joined)
                 CheckJoinTimeout();
             if (joined)
                 Settle(packet);
             else if (packet.Kind != (byte)NetActionKind.Bail)
             {
+                if (BelowResetFloor(packet.NetId, packet.Sequence))
+                    return;
                 var key = Key(packet);
-                if (!early.TryGetValue(key, out var heard) || heard.Sequence < packet.Sequence)
+                if (!early.TryGetValue(key, out var heard) || Newer(packet.Sequence, heard.Sequence))
                     early[key] = packet;
             }
         }
@@ -317,7 +607,7 @@ namespace RealisticBrakes.Sim
 
         private void ApplyHostSettings(Net.ModelSettings settings, string version, string flavor, uint seq)
         {
-            if (hasSettings && seq <= settingsSequence)
+            if (hasSettings && !Newer(seq, settingsSequence))
                 return;
             hasSettings = true;
             settingsSequence = seq;
@@ -368,25 +658,71 @@ namespace RealisticBrakes.Sim
                 return;
             var heard = new List<ActionPacket>(early.Values);
             early.Clear();
-            heard.Sort((a, b) => a.Sequence.CompareTo(b.Sequence));
+            heard.Sort((a, b) => CompareSerial(a.Sequence, b.Sequence));
             foreach (var state in heard)
                 Settle(state);
         }
 
         // Does a state the host settled, if it's the newest for its control and newer than the snapshot, which covers
         // everything before it (a review, 2026-10-27: a hold sent before the snapshot, heard after, outlived its let-go);
-        // this game's player's own, confirmed. Its number counts even if its car isn't here, so an older state can't follow it.
+        // this game's player's own, confirmed. Unresolved cars retain their newest settled state until they register.
         private void Settle(ActionPacket packet)
         {
-            if (packet.Sequence <= snapshot && packet.Kind != (byte)NetActionKind.Bail)
+            if (packet == null)
                 return;
-            if (FreshFromHost(packet, packet.Sequence) && TryGetCar(packet.NetId, out var car))
-                Net.Apply(new NetAction(car, (NetActionKind)packet.Kind, packet.Sub, packet.Value), packet.Player, packet.Player == LocalPlayer);
+            NoteHostSeq(packet.Sequence);
+            if (BelowResetFloor(packet.NetId, packet.Sequence))
+                return;
+            if (packet.Kind == (byte)NetActionKind.Bail)
+            {
+                var bailCar = ResolveCar(packet.NetId);
+                if (!bailCar.Found || !IsCarReady(bailCar.Car) || !MatchesCarGuid(packet.CarGuid, bailCar.Car))
+                    return;
+                var decision = guestBailOrder.Classify(packet.NetId, packet.Player, packet.Sub, packet.Value, packet.Sequence,
+                    IndependentBailClick.FullBail, IndependentBailClick.GraduatedBail, IndependentBailClick.BailLetGo, IndependentBailClick.GraduatedBailNoHold);
+                if (decision == BailDecision.Drop)
+                    return;
+                TrackKnownCar(packet.NetId, bailCar.Car);
+                Net.ApplyBail(bailCar.Car, decision, packet.Value, packet.Player);
+                return;
+            }
+            if (hasSnapshot && !Newer(packet.Sequence, snapshot))
+                return;
+            SettleControl(packet, packet.Sequence);
+        }
+
+        // Single ordered application path for live and join-snapshot control settings, keeping pending queue and
+        // per-control watermarks coherent so a queued entry can never overwrite a newer live setting and a stale
+        // packet carrying an older car's GUID can never operate a replacement car.
+        private void SettleControl(ActionPacket state, uint seq)
+        {
+            if (state == null || state.Kind == (byte)NetActionKind.Bail)
+                return;
+            if (BelowResetFloor(state.NetId, seq))
+                return;
+            var key = Key(state);
+            var resolved = ResolveCar(state.NetId);
+            if (resolved.Found && IsCarReady(resolved.Car))
+            {
+                if (!MatchesCarGuid(state.CarGuid, resolved.Car))
+                    return;
+                TrackKnownCar(state.NetId, resolved.Car);
+                if (!FreshFromHost(state, seq))
+                    return;
+                pendingStates.DropOlder(state.NetId, state.Kind, state.Sub, key.Item4, seq);
+                Net.Apply(new NetAction(resolved.Car, (NetActionKind)state.Kind, state.Sub, state.Value), state.Player, state.Player == LocalPlayer);
+            }
+            else
+            {
+                if (!FreshFromHost(state, seq))
+                    return;
+                pendingStates.Record(state.NetId, state.Kind, state.Sub, key.Item4, seq, CloneAction(state, seq));
+            }
         }
 
         // The host's settings and its cars' states, for a guest only (the host's own client hears them too: a review, 2026-10-27);
         // then what was heard before it, in the host's order. A late snapshot arriving after timeout still applies host settings safely.
-        private void OnJoin(JoinPacket packet)
+        internal void OnJoin(JoinPacket packet)
         {
             if (MultiplayerAPI.Server != null || snapshotReceived)
                 return;
@@ -409,8 +745,12 @@ namespace RealisticBrakes.Sim
 
         private void Join(JoinPacket packet)
         {
-            if (packet.Sequence > snapshot)
+            NoteHostSeq(packet.Sequence);
+            if (!hasSnapshot || Newer(packet.Sequence, snapshot))
+            {
+                hasSnapshot = true;
                 snapshot = packet.Sequence;
+            }
             ApplyHostSettings(packet.Settings, packet.Version, packet.Flavor, packet.Sequence);
             var held = new HashSet<(ushort, byte)>();
             var adjustHeld = new HashSet<(ushort, byte)>();
@@ -421,27 +761,224 @@ namespace RealisticBrakes.Sim
                 else if (state.Kind == (byte)NetActionKind.Adjust)
                     adjustHeld.Add((state.NetId, state.Player));
                 // A state set since the snapshot was taken keeps its newer setting.
-                if (FreshFromHost(state, packet.Sequence) && TryGetCar(state.NetId, out var car))
-                    Net.Apply(new NetAction(car, (NetActionKind)state.Kind, state.Sub, state.Value), state.Player, state.Player == LocalPlayer);
+                SettleControl(state, packet.Sequence);
             }
             // The snapshot names every holder of each car's bleed and Angleichen key: any other hold heard is over, unless heard since.
             foreach (var netId in packet.Cars)
             {
-                if (!TryGetCar(netId, out var car))
+                if (BelowResetFloor(netId, packet.Sequence))
                     continue;
-                foreach (var holder in Net.HoldersOf(car))
+                var resolved = ResolveCar(netId);
+                if (!resolved.Found || !IsCarReady(resolved.Car))
                 {
-                    var release = new ActionPacket { NetId = netId, Kind = (byte)NetActionKind.BleedHold, Value = 0, Player = holder };
-                    if (!held.Contains((netId, holder)) && FreshFromHost(release, packet.Sequence))
-                        Net.Apply(new NetAction(car, NetActionKind.BleedHold, 0, 0), holder);
+                    var carBleed = new HashSet<byte>();
+                    var carAdjust = new HashSet<byte>();
+                    foreach (var pair in held)
+                        if (pair.Item1 == netId)
+                            carBleed.Add(pair.Item2);
+                    foreach (var pair in adjustHeld)
+                        if (pair.Item1 == netId)
+                            carAdjust.Add(pair.Item2);
+                    ClearPendingHolders(netId, packet.Sequence, held, adjustHeld);
+                    pendingStates.RecordJoinClear(netId, packet.Sequence, carBleed, carAdjust);
+                    continue;
                 }
-                foreach (var holder in AdjustKey.HoldersOf(car))
+                TrackKnownCar(netId, resolved.Car);
+                ApplyJoinClearForCar(netId, resolved.Car, packet.Sequence, held, adjustHeld);
+            }
+        }
+
+        private HashSet<byte> CollectCandidateHolders(ushort netId, TrainCar car, NetActionKind kind)
+        {
+            var kindByte = (byte)kind;
+            var result = new HashSet<byte>();
+            if (car != null)
+                foreach (var h in kind == NetActionKind.BleedHold ? Net.HoldersOf(car) : AdjustKey.HoldersOf(car))
+                    result.Add(h);
+            foreach (var h in pendingStates.PendingHolders(netId, kindByte))
+                result.Add(h);
+            foreach (var key in fromHost.Keys)
+                if (key.NetId == netId && key.Kind == kindByte && key.Sub == 0)
+                    result.Add(key.Holder);
+            return result;
+        }
+
+        private void ClearPendingHolders(ushort netId, uint clearSeq, HashSet<(ushort, byte)> held, HashSet<(ushort, byte)> adjustHeld)
+        {
+            foreach (var holder in CollectCandidateHolders(netId, null, NetActionKind.BleedHold))
+            {
+                var release = new ActionPacket { NetId = netId, Kind = (byte)NetActionKind.BleedHold, Value = 0, Player = holder };
+                if (!held.Contains((netId, holder)) && FreshFromHost(release, clearSeq))
+                    pendingStates.DropOlder(netId, (byte)NetActionKind.BleedHold, 0, holder, clearSeq);
+            }
+            foreach (var holder in CollectCandidateHolders(netId, null, NetActionKind.Adjust))
+            {
+                var release = new ActionPacket { NetId = netId, Kind = (byte)NetActionKind.Adjust, Value = 0, Player = holder };
+                if (!adjustHeld.Contains((netId, holder)) && FreshFromHost(release, clearSeq))
+                    pendingStates.DropOlder(netId, (byte)NetActionKind.Adjust, 0, holder, clearSeq);
+            }
+        }
+
+        private void ApplyJoinClearForCar(ushort netId, TrainCar car, uint clearSeq, HashSet<(ushort, byte)> held, HashSet<(ushort, byte)> adjustHeld)
+        {
+            if (BelowResetFloor(netId, clearSeq))
+                return;
+            foreach (var holder in CollectCandidateHolders(netId, car, NetActionKind.BleedHold))
+            {
+                var release = new ActionPacket { NetId = netId, Kind = (byte)NetActionKind.BleedHold, Value = 0, Player = holder };
+                if (!held.Contains((netId, holder)) && FreshFromHost(release, clearSeq))
                 {
-                    var release = new ActionPacket { NetId = netId, Kind = (byte)NetActionKind.Adjust, Value = 0, Player = holder };
-                    if (!adjustHeld.Contains((netId, holder)) && FreshFromHost(release, packet.Sequence))
-                        Net.Apply(new NetAction(car, NetActionKind.Adjust, 0, 0), holder);
+                    pendingStates.DropOlder(netId, (byte)NetActionKind.BleedHold, 0, holder, clearSeq);
+                    Net.Apply(new NetAction(car, NetActionKind.BleedHold, 0, 0), holder);
                 }
             }
+            foreach (var holder in CollectCandidateHolders(netId, car, NetActionKind.Adjust))
+            {
+                var release = new ActionPacket { NetId = netId, Kind = (byte)NetActionKind.Adjust, Value = 0, Player = holder };
+                if (!adjustHeld.Contains((netId, holder)) && FreshFromHost(release, clearSeq))
+                {
+                    pendingStates.DropOlder(netId, (byte)NetActionKind.Adjust, 0, holder, clearSeq);
+                    Net.Apply(new NetAction(car, NetActionKind.Adjust, 0, 0), holder);
+                }
+            }
+        }
+
+        internal void FlushPendingStates()
+        {
+            if (pendingStates.PendingCarCount == 0)
+                return;
+            foreach (var netId in pendingStates.PendingNetIds())
+            {
+                var resolved = ResolveCar(netId);
+                if (resolved.Found && IsCarReady(resolved.Car))
+                {
+                    TrackKnownCar(netId, resolved.Car);
+                    ApplyPendingForCar(netId, resolved.Car);
+                }
+            }
+        }
+
+        private void ApplyPendingForCar(ushort netId, TrainCar car)
+        {
+            if (!IsCarReady(car))
+                return;
+            if (!pendingStates.TryTake(netId, out var entries, out var joinClear))
+                return;
+            foreach (var entry in entries)
+            {
+                var action = entry.Action;
+                if (BelowResetFloor(netId, entry.Sequence))
+                    continue;
+                if (!MatchesCarGuid(action.CarGuid, car))
+                    continue;
+                var key = Key(action);
+                if (fromHost.TryGetValue(key, out var newest) && Newer(newest, entry.Sequence))
+                    continue;
+                fromHost[key] = entry.Sequence;
+                Net.Apply(new NetAction(car, (NetActionKind)action.Kind, action.Sub, action.Value), action.Player, action.Player == LocalPlayer);
+            }
+            if (joinClear is PendingNetStateStore<ActionPacket>.JoinClear clear)
+            {
+                var held = new HashSet<(ushort, byte)>();
+                var adjustHeld = new HashSet<(ushort, byte)>();
+                foreach (var h in clear.BleedHolders)
+                    held.Add((netId, h));
+                foreach (var h in clear.AdjustHolders)
+                    adjustHeld.Add((netId, h));
+                ApplyJoinClearForCar(netId, car, clear.Sequence, held, adjustHeld);
+            }
+        }
+
+        private static ActionPacket CloneAction(ActionPacket src, uint seq) => new ActionPacket
+        {
+            NetId = src.NetId,
+            Kind = src.Kind,
+            Sub = src.Sub,
+            Value = src.Value,
+            Player = src.Player,
+            Sequence = seq,
+            CarGuid = src.CarGuid,
+        };
+
+        private void BroadcastBrakeMirrors()
+        {
+            var server = MultiplayerAPI.Server;
+            if (server == null || mirrorCapable.Count == 0 || !Main.Active)
+                return;
+            var now = Clock();
+            if (now - lastMirrorAt < MirrorIntervalSeconds)
+                return;
+            lastMirrorAt = now;
+            var heartbeat = now - lastMirrorHeartbeatAt >= MirrorHeartbeatSeconds;
+            if (heartbeat)
+                lastMirrorHeartbeatAt = now;
+
+            var batch = new List<BrakeMirrorEntry>();
+            foreach (var set in Trainset.allSets)
+                foreach (var car in set.cars)
+                {
+                    if (car == null || car.brakeSystem == null || !BrakeSets.TryGet(car.brakeSystem, out var air))
+                        continue;
+                    var resolved = ResolveNetId(car);
+                    if (!resolved.Found)
+                        continue;
+                    TrackKnownCar(resolved.NetId, car);
+                    var guid = GuidOf(car);
+                    if (guid == null)
+                        continue;
+                    var state = air.CaptureHostMirror();
+                    if (!state.IsValid())
+                        continue;
+                    if (!heartbeat && lastMirrored.TryGetValue(resolved.NetId, out var prev) && !state.DiffersFrom(prev))
+                        continue;
+                    lastMirrored[resolved.NetId] = state;
+                    batch.Add(new BrakeMirrorEntry { NetId = resolved.NetId, CarGuid = guid.Value, State = state });
+                    if (batch.Count >= BrakeMirrorPacket.MaxEntries)
+                    {
+                        SendMirrorBatch(server, batch);
+                        batch.Clear();
+                    }
+                }
+            if (batch.Count > 0)
+                SendMirrorBatch(server, batch);
+        }
+
+        private void SendMirrorBatch(IServer server, List<BrakeMirrorEntry> entries)
+        {
+            var packet = new BrakeMirrorPacket { Sequence = unchecked(++mirrorSequence) };
+            packet.Entries.AddRange(entries);
+            foreach (var player in server.Players)
+                if (player != null && ShouldSendMirrorTo(player.PlayerId, player.IsHost))
+                    server.SendSerializablePacketToPlayer(packet, player, reliable: false);
+        }
+
+        internal void OnBrakeMirror(BrakeMirrorPacket packet)
+        {
+            if (MultiplayerAPI.Server != null || packet == null || !packet.Valid)
+                return;
+            foreach (var entry in packet.Entries)
+            {
+                if (!entry.State.IsValid())
+                    continue;
+                var resolved = ResolveCar(entry.NetId);
+                if (!resolved.Found)
+                    continue;
+                TrackKnownCar(entry.NetId, resolved.Car);
+                var guid = GuidOf(resolved.Car);
+                if (guid == null)
+                    continue;
+                if (!mirrorOrder.Accept(entry.NetId, guid.Value, entry.CarGuid, packet.Sequence))
+                    continue;
+                Net.ApplyHostMirror(resolved.Car, entry.State);
+            }
+        }
+
+        internal static Guid? GuidOf(TrainCar car)
+        {
+            var raw = car != null && car.logicCar != null ? car.logicCar.carGuid : null;
+            if (string.IsNullOrEmpty(raw))
+                return null;
+            return Guid.TryParse(raw, out var parsed) && parsed != Guid.Empty ? parsed : (Guid?)null;
         }
 
         // Whether a guest's state is newer than any seen from it for its car's control; a bail is an event, always new.
@@ -450,7 +987,7 @@ namespace RealisticBrakes.Sim
             if (packet.Kind == (byte)NetActionKind.Bail)
                 return true;
             var key = (sender, packet.NetId, packet.Kind, packet.Sub);
-            if (fromGuests.TryGetValue(key, out var last) && last >= packet.Sequence)
+            if (fromGuests.TryGetValue(key, out var last) && !Newer(packet.Sequence, last))
                 return false;
             fromGuests[key] = packet.Sequence;
             return true;
@@ -464,7 +1001,7 @@ namespace RealisticBrakes.Sim
             if (state.Kind == (byte)NetActionKind.Bail)
                 return true;
             var key = Key(state);
-            if (fromHost.TryGetValue(key, out var last) && last > sequence)
+            if (fromHost.TryGetValue(key, out var last) && Newer(last, sequence))
                 return false;
             fromHost[key] = sequence;
             return true;
@@ -497,6 +1034,9 @@ namespace RealisticBrakes.Sim
         public byte Value;
         public byte Player;
         public uint Sequence;
+        // Optional trailing car identity (16 bytes when non-empty): older guests stop reading after Sequence,
+        // while newer guests use it to prevent in-flight old-car actions from operating a replacement car on NetId reuse.
+        public Guid CarGuid;
 
         public void Serialize(BinaryWriter writer)
         {
@@ -506,6 +1046,8 @@ namespace RealisticBrakes.Sim
             writer.Write(Value);
             writer.Write(Player);
             writer.Write(Sequence);
+            if (CarGuid != Guid.Empty)
+                writer.Write(CarGuid.ToByteArray());
         }
 
         public void Deserialize(BinaryReader reader)
@@ -516,6 +1058,13 @@ namespace RealisticBrakes.Sim
             Value = reader.ReadByte();
             Player = reader.ReadByte();
             Sequence = reader.ReadUInt32();
+            CarGuid = Guid.Empty;
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Length - reader.BaseStream.Position >= 16)
+            {
+                var bytes = reader.ReadBytes(16);
+                if (bytes.Length == 16)
+                    CarGuid = new Guid(bytes);
+            }
         }
     }
 
@@ -675,6 +1224,7 @@ namespace RealisticBrakes.Sim
         public string Flavor = "";
         public Net.ModelSettings Settings;
         public uint Sequence;
+        public byte SyncCaps;
 
         public static SettingsPacket Local(uint sequence) => new SettingsPacket
         {
@@ -682,12 +1232,14 @@ namespace RealisticBrakes.Sim
             Flavor = Main.BuildFlavor,
             Settings = Net.ModelSettings.From(Main.Settings),
             Sequence = sequence,
+            SyncCaps = MultiplayerLink.LocalSyncCaps,
         };
 
         public static SettingsPacket Ack() => new SettingsPacket
         {
             Version = Main.Mod?.Info.Version ?? "",
             Flavor = Main.BuildFlavor,
+            SyncCaps = MultiplayerLink.LocalSyncCaps,
         };
 
         public void Serialize(BinaryWriter writer)
@@ -705,12 +1257,14 @@ namespace RealisticBrakes.Sim
             writer.Write(Sequence);
             writer.Write(Flavor ?? "");
             writer.Write(Settings.ChargingPressure);
+            writer.Write(SyncCaps);
         }
 
         public void Deserialize(BinaryReader reader)
         {
             Version = reader.ReadString();
             Flavor = "";
+            SyncCaps = 0;
             Settings = new Net.ModelSettings
             {
                 Enabled = reader.ReadBoolean(),
@@ -729,6 +1283,96 @@ namespace RealisticBrakes.Sim
                 Flavor = reader.ReadString();
             if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
                 Settings.ChargingPressure = reader.ReadSingle();
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
+                SyncCaps = reader.ReadByte();
+        }
+    }
+
+    internal struct BrakeMirrorEntry
+    {
+        public ushort NetId;
+        public Guid CarGuid;
+        public CarBrakeMirror State;
+    }
+
+ internal sealed class BrakeMirrorPacket : ISerializablePacket
+    {
+        // Conservative uncompressed budget: 6 + 12 * 65 = 786 bytes, staying well below LiteNetLib's
+        // 1,024-byte initial MTU (including Multiplayer's wrapper and packet processor framing).
+        public const int MaxEntries = 12;
+        private const int EntryWireBytes = 2 + 16 + 11 * 4 + 3;
+        public const int MaxUncompressedWireBytes = 6 + MaxEntries * EntryWireBytes;
+
+        public uint Sequence;
+        public bool Valid = true;
+        public readonly List<BrakeMirrorEntry> Entries = new List<BrakeMirrorEntry>();
+
+        public void Serialize(BinaryWriter writer)
+        {
+            writer.Write(Sequence);
+            var count = Math.Min(Entries.Count, MaxEntries);
+            writer.Write((ushort)count);
+            for (var i = 0; i < count; i++)
+            {
+                var entry = Entries[i];
+                var s = entry.State;
+                writer.Write(entry.NetId);
+                writer.Write(entry.CarGuid.ToByteArray());
+                writer.Write(s.PipePa);
+                writer.Write(s.CylinderPa);
+                writer.Write(s.AuxPa);
+                writer.Write(s.ControlPa);
+                writer.Write(s.EqualizingPa);
+                writer.Write(s.MainResPa);
+                writer.Write(s.SteamBrakePa);
+                writer.Write(s.PipeFlow);
+                writer.Write(s.ExhaustFlow);
+                writer.Write(s.EjectorSupply);
+                writer.Write(s.SteamFlow);
+                writer.Write(s.FrontVentFlow);
+                writer.Write(s.RearVentFlow);
+                writer.Write((byte)s.Flags);
+            }
+        }
+
+        public void Deserialize(BinaryReader reader)
+        {
+            Entries.Clear();
+            Valid = false;
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Length - reader.BaseStream.Position < 6)
+                return;
+            Sequence = reader.ReadUInt32();
+            var count = reader.ReadUInt16();
+            if (count > MaxEntries)
+                return;
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Length - reader.BaseStream.Position < count * EntryWireBytes)
+                return;
+            for (var i = 0; i < count; i++)
+            {
+                var netId = reader.ReadUInt16();
+                var guidBytes = reader.ReadBytes(16);
+                if (guidBytes.Length < 16)
+                    return;
+                var state = new CarBrakeMirror(
+                    reader.ReadSingle(),
+                    reader.ReadSingle(),
+                    reader.ReadSingle(),
+                    reader.ReadSingle(),
+                    reader.ReadSingle(),
+                    reader.ReadSingle(),
+                    reader.ReadSingle(),
+                    reader.ReadSingle(),
+                    reader.ReadSingle(),
+                    reader.ReadSingle(),
+                    reader.ReadSingle(),
+                    reader.ReadByte(),
+                    reader.ReadByte(),
+                    (CarBrakeMirrorFlags)reader.ReadByte());
+                Entries.Add(new BrakeMirrorEntry { NetId = netId, CarGuid = new Guid(guidBytes), State = state });
+            }
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Position != reader.BaseStream.Length)
+                return;
+            Valid = true;
         }
     }
 }

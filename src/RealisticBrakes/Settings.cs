@@ -85,6 +85,9 @@ namespace RealisticBrakes
         [Draw("Brake handle positions by the crosshair", Tooltip = "Looking at an engine's train brake, independent brake, or brake valve cut-out,\nor a car's brake levers and bleed handle, shows where it stands (not in VR).\nBailing off, reservoir draining, and the booklet button show a notice. Off, the\nnotices go to the log only.")]
         public bool ShowValveText = true;
 
+        [Draw("Power cut and restored notices", Tooltip = "A notice when the brakes cut a diesel's or electric's power (the brake pipe\nunder 3.5 bar, or the PC switch on an emergency) and when it comes back.\nOff, they go to the log only.")]
+        public bool ShowPowerNotices = true;
+
         [Draw("Brake pressure overlay", Tooltip = "A box on the screen with each car's brake pressures, for the train you're on.")]
         public bool ShowOverlay;
 

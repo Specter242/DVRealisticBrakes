@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.6.2 (2026-12-02)
+
+- New: the "Power cut" and "Power restored" notices have their own
+  setting, "Power cut and restored notices", on by default. Turning off
+  the brake handle text no longer hides them.
+- Changed: cutting out a European car's brake with its isolating cock now
+  dumps its reservoir, and the air left in its control chamber applies the
+  brake until you pull the car's release, as on real cars.
+- Fixed: in multiplayer, guests' brakes and gauges now follow the host's,
+  a car that loads late keeps its lever settings, and holding the
+  independent brake lever to bail off a little at a time reaches the host
+  in order. The host and the guests should all run 1.6.2; with an older
+  version on either side, brakes work as they did before. Not yet tried in
+  a multiplayer session.
+
 ## 1.6.1 (2026-11-27)
 
 - Russian equipment: the No. 394's train position (II) charges at the real

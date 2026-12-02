@@ -18,18 +18,23 @@ namespace RealisticBrakes
         internal static System.Action<string> WarnObserver;
 
         /// <summary>Shows <paramref name="message"/> for <paramref name="seconds"/> s, unless the brake controls' text is off, and logs it.</summary>
-        public static void Show(string message, float seconds = Seconds)
+        public static void Show(string message, float seconds = Seconds) =>
+            Show(message, seconds, Main.Settings == null || Main.Settings.ShowValveText);
+
+ public static void ShowPower(string message, float seconds = Seconds) =>
+            Show(message, seconds, Main.Settings == null || Main.Settings.ShowPowerNotices);
+
+        private static void Show(string message, float seconds, bool shown)
         {
             Main.Mod?.Logger.Log(message);
-            if (Main.Settings == null || Main.Settings.ShowValveText)
+            if (!shown)
+                return;
+            if (ShowObserver != null)
             {
-                if (ShowObserver != null)
-                {
-                    ShowObserver(message);
-                    return;
-                }
-                Display(message, seconds);
+                ShowObserver(message);
+                return;
             }
+            Display(message, seconds);
         }
 
         /// <summary>Shows <paramref name="message"/> for <paramref name="seconds"/> s whatever the settings, and logs it as a warning: a real problem.</summary>

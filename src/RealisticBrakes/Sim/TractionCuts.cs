@@ -93,7 +93,7 @@ namespace RealisticBrakes.Sim
                     writing = false;
                 }
                 if (PlayerManager.Car == car)
-                    Notice.Show(engine.Cut.Style == TractionCutStyle.PcSwitch
+                    Notice.ShowPower(engine.Cut.Style == TractionCutStyle.PcSwitch
                         ? "Power cut: the PC switch opened on an emergency. Close the throttle once the brake pipe has recharged"
                         : "Power cut: the brake pipe is under 3.5 bar. Close the throttle once it has recharged");
             }
@@ -106,7 +106,7 @@ namespace RealisticBrakes.Sim
             engine.Cut.Clear();
             heldPorts.Remove(engine.Throttle);
             if (notice && PlayerManager.Car == car)
-                Notice.Show("Power restored");
+                Notice.ShowPower("Power restored");
         }
 
         private static Engine Make(TrainCar car)
