@@ -87,14 +87,7 @@ namespace RealisticBrakes.Sim
             }
             var compressing = bs.compressorProductionRate > 0.001f;
             // A widened handle's new notches read as their stock neighbors: only the handle knows them.
-            var zone = TrainBrakeHandle.ZoneOf(bs);
-            // A value set from outside (the remote, a cable, a driver mod) that moves the handle off what its added notch
-            // reads as takes it out of that notch (the review, 2026-10-28: an apply and release by remote left it in holding).
-            if (zone != HandleZone.Travel && bs.trainBrakePosition != lastTrain && !TrainBrakeHandle.Stands(zone, bs.trainBrakePosition))
-            {
-                TrainBrakeHandle.ClearZone(bs);
-                zone = HandleZone.Travel;
-            }
+            var zone = ReadZone();
             if (bs.trainBrakePosition != lastTrain || bs.independentBrakePosition != lastIndependent
                 || bs.trainBrakeCutout != lastCutout || compressing || compressing != lastCompressing || zone != lastZone
                 || (engine != null && engine.HeldInRelease))
@@ -112,6 +105,33 @@ namespace RealisticBrakes.Sim
                 supplyChanged = false;
                 return changed;
             }
+            ReadAirHandles(engine, zone);
+
+            // The pump's own rate times the game's Main Reservoir Fill Time, as the stock compressor runs.
+            var rate = bs.compressorProductionRate * pumpSpeedUp;
+            engine.CompressorFlow = compressing ? rate * Air.Bar * 1e-3 / Air.RT : 0;
+            return changed;
+        }
+
+        // The handle's added notch, as it stands now.
+        private HandleZone ReadZone()
+        {
+            var bs = System;
+            var zone = TrainBrakeHandle.ZoneOf(bs);
+            // A value set from outside (the remote, a cable, a driver mod) that moves the handle off what its added notch
+            // reads as takes it out of that notch (the review, 2026-10-28: an apply and release by remote left it in holding).
+            if (zone != HandleZone.Travel && bs.trainBrakePosition != lastTrain && !TrainBrakeHandle.Stands(zone, bs.trainBrakePosition))
+            {
+                TrainBrakeHandle.ClearZone(bs);
+                zone = HandleZone.Travel;
+            }
+            return zone;
+        }
+
+        /// <summary>Sets an air engine's driver's valve and independent from its handles.</summary>
+        private void ReadAirHandles(LocomotiveBrake engine, HandleZone zone)
+        {
+            var bs = System;
             var valve = engine.DriverValve;
             if (valve != null)
             {
@@ -156,11 +176,19 @@ namespace RealisticBrakes.Sim
                 : IsRussianEngine(Car) ? LocomotiveBrakeSpec.Matrosov254Travel(independent)
                 : engine.Spec.ManualLapIndependent || bs.indBrakeCurve == null ? independent
                 : bs.indBrakeCurve.Evaluate(independent);
+        }
 
-            // The pump's own rate times the game's Main Reservoir Fill Time, as the stock compressor runs.
-            var rate = bs.compressorProductionRate * pumpSpeedUp;
-            engine.CompressorFlow = compressing ? rate * Air.Bar * 1e-3 / Air.RT : 0;
-            return changed;
+ public void FollowHost(double dt)
+        {
+            var engine = Brake.Locomotive;
+            if (engine == null)
+                return;
+            var zone = ReadZone();
+            lastZone = zone;
+            lastTrain = System.trainBrakePosition;
+            lastIndependent = System.independentBrakePosition;
+            ReadAirHandles(engine, zone);
+            engine.Follow(Brake.PipeSection.Pressure, dt);
         }
 
         // Evaluates a self-lapping handle through the game's brake curve; returns false in running, or true with the clamped service demand.

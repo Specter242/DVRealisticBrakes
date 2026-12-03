@@ -80,6 +80,7 @@ namespace RealisticBrakes.Controls
             {
                 Renotch(spec, matrosov);
                 handle.sprungByJoint = true;
+                DetentScroll.Fit(control, spec, share => TrainBrakeHandle.Turn(control, share));
             }
         }
 
@@ -101,7 +102,7 @@ namespace RealisticBrakes.Controls
             // lever made for its own notches may be set to step several: the 8F's 15-notch independent steps 2, which on
             // the S-6's 5 skipped a position (Torun, 2026-11-22: "running goes straight to slow apply, skipping lapping").
             // Its sign stays, as the game reads the lever's scroll direction from it (LeverNonVR).
-            spec.scrollWheelHoverScroll = spec.scrollWheelHoverScroll < 0f ? -1f : 1f;
+            spec.scrollWheelHoverScroll = TrainBrakeHandle.OneNotch(spec.scrollWheelHoverScroll);
         }
 
         private void OnEnable()

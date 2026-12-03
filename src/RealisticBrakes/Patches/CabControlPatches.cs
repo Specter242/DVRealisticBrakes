@@ -175,16 +175,32 @@ namespace RealisticBrakes.Patches
         }
     }
 
+    /// <summary>A scroll step, by the wheel or a key, on a fitted handle: one detent (<see cref="Controls.DetentScroll"/>).</summary>
+    [HarmonyPatch(typeof(LeverBase), "ScrollWheelRotate")]
+    [OptionalPatch]
+    internal static class DetentScrollPatch
+    {
+        private static bool Prefix(LeverBase __instance, float direction)
+        {
+            var scroll = __instance.GetComponent<DetentScroll>();
+            return scroll == null || !scroll.Step(direction);
+        }
+    }
+
     /// <summary>A stock value set on a widened handle from outside (a save, the remote, a cable, a driver mod) puts it among the stock notches.</summary>
     [HarmonyPatch(typeof(LeverBase), "AcceptSetValue")]
     [OptionalPatch]
     internal static class WidenedHandleSetPatch
     {
-        private static void Prefix(LeverBase __instance, ref float newValue)
+        private static bool Prefix(LeverBase __instance, ref float newValue)
         {
+            var scroll = __instance.GetComponent<DetentScroll>();
+            if (scroll != null && scroll.Refuses())
+                return false;
             var handle = __instance.GetComponent<TrainBrakeHandle>();
             if (handle != null)
                 newValue = handle.HandleValue(newValue);
+            return true;
         }
     }
 }

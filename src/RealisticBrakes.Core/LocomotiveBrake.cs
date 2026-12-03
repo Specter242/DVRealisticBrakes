@@ -500,6 +500,42 @@ namespace RealisticBrakes.Core
             MainReservoirDraw = (before - MainReservoir.Mass) / dt;
         }
 
+        /// <summary>
+        /// Advances what this engine holds and has bailed off by <paramref name="dt"/> s, under a pipe at
+        /// <paramref name="pipePressure"/> Pa that another game runs (a multiplayer guest, on the host's pressures): the
+        /// reservoirs, the cylinders, and the equalizing reservoir are the host's and stay as given.
+        /// </summary>
+        public void Follow(double pipePressure, double dt)
+        {
+            if (!(dt > 0))
+                return;
+            var main = MainReservoir.Pressure;
+            var cylinder = Cylinder.Pressure;
+            var auxiliary = Distributor.AuxiliaryReservoir.Pressure;
+            var control = Distributor.ControlReservoir.Pressure;
+            var equalizing = DriverValve?.EqualizingReservoir.Pressure ?? 0;
+            followedPipe = followedPipe ?? new Chamber(FollowedPipeVolume);
+            var steps = (int)Math.Min(MaxFollowSteps, Math.Max(1, Math.Ceiling(dt / FollowStep)));
+            var h = Math.Min(dt, MaxFollowSteps * FollowStep) / steps;
+            for (var i = 0; i < steps; i++)
+            {
+                followedPipe.Pressure = pipePressure;
+                Step(followedPipe, h);
+                MainReservoir.Pressure = main;
+                Cylinder.Pressure = cylinder;
+                Distributor.AuxiliaryReservoir.Pressure = auxiliary;
+                Distributor.ControlReservoir.Pressure = control;
+                if (DriverValve != null)
+                    DriverValve.EqualizingReservoir.Pressure = equalizing;
+            }
+        }
+
+        private const double FollowStep = 0.01, FollowedPipeVolume = 0.02;
+        private const int MaxFollowSteps = 100;
+
+        // Stands in for the pipe another game runs.
+        private Chamber followedPipe;
+
         // The application chamber standing in for the held automatic as it goes out through the release pipe.
         private Chamber releasing;
 

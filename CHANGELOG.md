@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.3 (2026-12-02)
+
+- Fixed: as a guest in multiplayer, holding the independent in release
+  didn't bail off the engine's brake, and the brake handles' text stayed on
+  "running". Guests need this version. Not yet tried in a real multiplayer
+  session.
+- Fixed: on the FEF-3, the brake handles moved slowly under the mouse wheel
+  and keys, and could stop short of a notch. Each click or press now moves
+  one notch at once.
+
 ## 1.6.2 (2026-12-02)
 
 - New: the "Power cut" and "Power restored" notices have their own

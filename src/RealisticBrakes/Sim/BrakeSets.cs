@@ -220,6 +220,17 @@ namespace RealisticBrakes.Sim
             && Main.Settings.Equipment == Equipment.European;
 
 
+        /// <summary>A guest's frame of a set whose air the host runs: the host's pressures, and each engine's handles and held brake on from them.</summary>
+        internal static void StepMirrored(IReadOnlyList<CarAir> airs, float dt)
+        {
+            foreach (var air in airs)
+            {
+                air.ApplyLatestMirrorToStock();
+                air.FollowHost(dt);
+                air.Handled = true;
+            }
+        }
+
         /// <summary>Advances <paramref name="set"/>'s air <paramref name="dt"/> s and writes it back to the stock fields.</summary>
         public static void Tick(Brakeset set, float dt)
         {
@@ -236,11 +247,7 @@ namespace RealisticBrakes.Sim
                 // Complete, fresh host-authoritative mirror coverage for every car in this set: apply mirrored pressures,
                 // flows, rigging, and derived displays directly rather than advancing a diverging local BrakeLine.
                 // When any car lacks a fresh mirror, fall through to local BrakeLine stepping from current chamber pressures.
-                foreach (var air in airs)
-                {
-                    air.ApplyLatestMirrorToStock();
-                    air.Handled = true;
-                }
+                StepMirrored(airs, dt);
                 set.pipePressure = SetPressure(set, line);
                 TractionCuts.Update(airs);
                 return;

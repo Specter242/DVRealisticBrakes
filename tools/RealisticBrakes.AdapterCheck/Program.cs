@@ -165,6 +165,7 @@ namespace RealisticBrakes.AdapterCheck
                 $"Harmony applies every patch class ({patched} methods patched)" + (failed.Count > 0 ? $" (not: {string.Join("; ", failed)})" : ""));
 
             CheckIndependentScrollStep();
+            CheckDetentSteps();
             CheckPowerNotices();
 
             Console.WriteLine(failures == 0 ? "adapter checks: all passed" : $"adapter checks: {failures} failed");
@@ -1537,6 +1538,50 @@ namespace RealisticBrakes.AdapterCheck
                 Check(holdingShown && releasedShown && cutOutValve.Cylinder.GaugeBar < 0.01 && !cutOutValve.IsolatedHolding,
                     "a guest's cut-out European car follows the host's cylinder and control chamber, and stays released on fallback after the host's release");
 
+                // 3d) The Hudson and its tender as one set under the host's mirror (tracker items 150 and 151): the guest's engine
+                // follows its handles and the host's pressures, its text names them, and a bail sends what was asked.
+                var hudson = MakeFakeCar(guidA.ToString());
+                var tender = MakeFakeCar(guidB.ToString());
+                var hudsonSpec = Core.LocomotiveBrakeSpec.EtSteam();
+                hudsonSpec.MainReservoirVolume = 1;
+                var hudsonEngine = new Core.LocomotiveBrake(hudsonSpec, new Core.DriverBrakeValve(Core.DriverBrakeValveSpec.H6()));
+                var hudsonAir = (Sim.CarAir)carAirCtor.Invoke(new object[] { hudson.brakeSystem, hudson, new Core.CarBrake(20, Core.PipeGeometry.Uic(), locomotive: hudsonEngine), 0, null });
+                var tenderAir = (Sim.CarAir)carAirCtor.Invoke(new object[] { tender.brakeSystem, tender, new Core.CarBrake(12, Core.PipeGeometry.Uic(), new Core.AarControlValve()), 0, null });
+                hudson.brakeSystem.hasTrainBrake = hudson.brakeSystem.hasIndependentBrake = hudson.brakeSystem.trainBrakeCutout = true;
+                var hudsonAirs = new[] { hudsonAir, tenderAir };
+                Core.CarBrakeMirror HudsonMirror(double pipe, double cylinder) => new Core.CarBrakeMirror(
+                    (float)Core.Air.FromGaugeBar(pipe), (float)Core.Air.FromGaugeBar(cylinder), (float)Core.Air.FromGaugeBar(5), (float)Core.Air.FromGaugeBar(5),
+                    (float)Core.Air.FromGaugeBar(pipe), (float)Core.Air.FromAbsoluteBar(8.5), 0f, 0f, 0f, 0f, 0f, 0, 0,
+                    Core.CarBrakeMirrorFlags.HasMainRes | Core.CarBrakeMirrorFlags.HasEqualizing);
+                var hudsonNotes = new List<string>();
+                void RunHudson(double pipe, double cylinder, float train, float independent, int frames = 240)
+                {
+                    hudson.brakeSystem.trainBrakePosition = train;
+                    hudson.brakeSystem.independentBrakePosition = independent;
+                    foreach (var a in hudsonAirs)
+                        a.ApplyHostMirror(HudsonMirror(pipe, cylinder), mirrorNow);
+                    for (var i = 0; i < frames; i++)
+                        Sim.BrakeSets.StepMirrored(hudsonAirs, 1f / 60f);
+                    hudsonNotes.Add(Core.CabValveText.TrainBrake(hudsonEngine, false) + " | " + Core.CabValveText.Independent(hudsonEngine, true, true));
+                }
+                RunHudson(5, 0, 0f, 0.25f);
+                var hudsonAtRest = hudsonEngine.DriverValve.Position == Core.DriverValvePosition.Running && !hudsonEngine.AutomaticApplied;
+                RunHudson(5, 2.5, 0f, 0.5f);
+                var hudsonLap = hudsonEngine.IndependentAt == Core.IndependentPosition.Lap && hudsonNotes[1].Contains("lap");
+                RunHudson(4, 2.5, 0.75f, 0.25f);
+                var hudsonApplied = hudsonEngine.AutomaticApplied && hudsonNotes[2].StartsWith("Train brake: ") && !hudsonNotes[2].StartsWith("Train brake: running")
+                    && hudsonNotes[2].Contains("hold the handle in release");
+                var hudsonBailed = hudsonEngine.BailOffBy(0.5 * Core.Air.Bar) > 0.4 * Core.Air.Bar;
+                RunHudson(4, 2.0, 0.75f, 0.25f, 60);
+                var hudsonLetGo = !hudsonEngine.HeldInRelease && Math.Abs(hudsonEngine.Cylinder.GaugeBar - 2.0) < 0.01;
+                var sendsAsked = Controls.IndependentBailClick.AmountToSend(true, true, 1000, 0) == 1000
+                    && Controls.IndependentBailClick.AmountToSend(true, false, 1000, 0) == 0
+                    && Controls.IndependentBailClick.AmountToSend(false, true, 1000, 400) == 400;
+                if (!(hudsonAtRest && hudsonLap && hudsonApplied && hudsonBailed && hudsonLetGo && sendsAsked))
+                    Console.WriteLine($"  hudson: {hudsonAtRest} {hudsonLap} {hudsonApplied} {hudsonBailed} {hudsonLetGo} {sendsAsked}\n  " + string.Join("\n  ", hudsonNotes));
+                Check(hudsonAtRest && hudsonLap && hudsonApplied && hudsonBailed && hudsonLetGo && sendsAsked,
+                    "a guest's mirrored Hudson and tender follow the handles and the host's pressures: the handles' text, what's held, and a bail, which sends what was asked");
+
                 // 4) Ordered graduated bail: real sender -> host (TryHandleGuestBail) -> observing guest (OnClientAction)
                 // relay preserves ApplyAmountOnly without reinstating hold, drops older release after newer press, and releases bail holds on disconnect.
                 RealisticBrakes.Main.Settings.Enabled = true;
@@ -1648,6 +1693,25 @@ namespace RealisticBrakes.AdapterCheck
                         && Math.Sign(spec.scrollWheelHoverScroll) == Math.Sign(perStep)
                         && spec.useInnerLimitSpring && spec.innerLimitMinNotch == 1 && spec.innerLimitMaxNotch == (matrosov ? fitted - 1 : fitted - 2),
                     $"an independent made with {notches} notches at {perStep} a scroll step, fitted as the {(matrosov ? "No. 254" : "S-6")}, scrolls one of its {spec.notches} notches a step ({step:F1}° of {notchAngle:F1}°)");
+            }
+        }
+
+        // A fitted handle's scroll step is one of its notches, whatever the lever was made with (tracker item 155), both ways,
+        // stopping at the ends. The lever's own motion is the in-game check's (tools/ingame-check/checks/detents-20261203).
+        private static void CheckDetentSteps()
+        {
+            foreach (var perStep in new[] { 2f, 0.8f, 1f, -15f })
+            {
+                var sign = Math.Sign(perStep);
+                var ok = Controls.TrainBrakeHandle.OneNotch(perStep) == sign;
+                foreach (var layout in new[] { Core.WidenedHandle.ManualLap(4, holding: true), Core.WidenedHandle.ManualLap(4), Core.WidenedHandle.SelfLapping(11, fillingStroke: true), Core.WidenedHandle.SelfLapping(11, fillingStroke: false) })
+                    for (var notch = 0; notch < layout.Notches; notch++)
+                        foreach (var direction in new[] { 1f, -1f })
+                        {
+                            var to = Controls.DetentScroll.Target(notch, layout.Notches, perStep, direction);
+                            ok &= to == Math.Max(0, Math.Min(layout.Notches - 1, notch + sign * Math.Sign(direction)));
+                        }
+                Check(ok, $"a train brake handle made at {perStep} a scroll step moves one notch a step, its sign kept");
             }
         }
 

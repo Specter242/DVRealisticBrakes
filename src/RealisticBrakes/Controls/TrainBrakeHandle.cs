@@ -257,8 +257,6 @@ namespace RealisticBrakes.Controls
             {
                 spec.notches = DriverBrakeValveSpec.Matrosov394TravelNotches;
                 spec.useInnerLimitSpring = false;
-                // Its own notches, so one scroll step a notch, as the independent's (IndependentHandle.Renotch).
-                spec.scrollWheelHoverScroll = spec.scrollWheelHoverScroll < 0f ? -1f : 1f;
             }
             var layout = russian ? WidenedHandle.ManualLap(spec.notches)
                 : system.selfLappingController
@@ -278,6 +276,8 @@ namespace RealisticBrakes.Controls
             spec.jointLimitMin = min;
             spec.jointLimitMax = max;
             spec.notches = layout.Notches;
+            // One scroll step a notch, as the independent's (IndependentHandle.Renotch); DetentScroll stands the lever on it.
+            spec.scrollWheelHoverScroll = OneNotch(spec.scrollWheelHoverScroll);
             if (layout.SpringsBack)
             {
                 // The game's notched-lever spring holds the handle within these, so the filling stroke springs back to release.
@@ -298,6 +298,7 @@ namespace RealisticBrakes.Controls
             handle.Layout = layout;
             handle.invert = spec.invertDirection;
             handle.Notch = layout.NotchFor(control.Value);
+            DetentScroll.Fit(control, spec, handle.TurnLever, () => handle.Layout.StockValue(handle.Notch));
             byBrakes.Remove(system);
             byBrakes.Add(system, handle);
 
@@ -319,6 +320,28 @@ namespace RealisticBrakes.Controls
                     restartSteppedJoint(stepped);
                 }
                 control.SetValue(control.Value);
+            }
+        }
+
+        /// <summary>One notch a scroll step, with the sign of the lever's own <paramref name="scrollStep"/>: the game reads the scroll's direction from it.</summary>
+        internal static float OneNotch(float scrollStep) => scrollStep < 0f ? -1f : 1f;
+
+        /// <summary>Turns <paramref name="control"/>'s lever to a share of its travel, its value following only as its notches do; <see cref="Supported"/> first.</summary>
+        internal static void Turn(ControlImplBase control, float share) => acceptSetValue(control, share);
+
+        /// <summary>Reports <paramref name="value"/> as <paramref name="control"/>'s own, the lever where it stands.</summary>
+        internal static void Report(ControlImplBase control, float value) => requestValueUpdate(control, value);
+
+        private void TurnLever(float share)
+        {
+            settingRaw = true;
+            try
+            {
+                acceptSetValue(control, share);
+            }
+            finally
+            {
+                settingRaw = false;
             }
         }
 
@@ -395,16 +418,8 @@ namespace RealisticBrakes.Controls
                 return;
             // The lever reports the notch it reaches (OnNotch); one not built yet, or held, doesn't move, and is tried again.
             followedAt = Time.time;
-            settingRaw = true;
-            try
-            {
-                // Straight to the lever: the control's own setter would report the travel's value as the stock one.
-                acceptSetValue(control, target / (float)(Layout.Notches - 1));
-            }
-            finally
-            {
-                settingRaw = false;
-            }
+            // Straight to the lever: the control's own setter would report the travel's value as the stock one.
+            TurnLever(target / (float)(Layout.Notches - 1));
         }
 
         // A sprung handle: times the hold past release. And the game's spring moves the target only as the lever's angle changes: one let go dead still past release would stay there.

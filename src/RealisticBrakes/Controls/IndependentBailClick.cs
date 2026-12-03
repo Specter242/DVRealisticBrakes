@@ -60,7 +60,7 @@ namespace RealisticBrakes.Controls
                     return;
                 LastBailedFrame = Time.frameCount;
                 var bailed = BailConsist(car, false, amount);
-                Unsent += bailed;
+                Unsent += ToSend(car, amount, bailed);
                 BailedThisHold += bailed;
                 if (sendNow && Time.time - SentAt >= SendEvery)
                     Send(car, final: false);
@@ -71,11 +71,16 @@ namespace RealisticBrakes.Controls
                 if (!Main.Active || (!byKey && !Main.Settings.ClickToBailOff) || car == null)
                     return;
                 var bailed = BailConsist(car, false, amount);
-                Unsent += bailed;
+                Unsent += ToSend(car, amount, bailed);
                 BailedThisHold += bailed;
                 if (ActiveInputs == 0)
                     End(car);
             }
+
+            // A guest sends what it asked for, not what its own game let off: the host, whose physics it is, lets off no more
+            // than stands there, and the guest's own engine may not stand as the host's does.
+            private static double ToSend(TrainCar car, double amount, double bailed) =>
+                AmountToSend(Net.IsGuest, CanBailCar(car), amount, bailed);
 
             public void End(TrainCar car)
             {
@@ -394,6 +399,10 @@ namespace RealisticBrakes.Controls
         private static bool AutomaticApplied(TrainCar car) =>
             car.brakeSystem != null && BrakeSets.TryGet(car.brakeSystem, out var air) && air.Brake.Locomotive != null
             && air.Brake.Locomotive.AutomaticApplied && air.Brake.Locomotive.BailedOff < air.Brake.Locomotive.HeldAutomatic;
+
+        /// <summary>How much of a graduated bail, gauge Pa, goes to the other players.</summary>
+        internal static double AmountToSend(bool guest, bool canBail, double asked, double bailed) =>
+            guest && canBail ? asked : bailed;
 
         internal delegate bool TryGetBrake<TCar>(TCar car, out Core.CarBrake brake, out System.Action touch);
 

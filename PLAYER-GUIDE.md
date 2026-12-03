@@ -439,7 +439,8 @@ for what it does.
   levers, a held bleed, a bail-off, a diesel handle's added notches, or a
   caboose valve reaches everyone. The host's brakes run the physics.
   With the host and the guest both on 1.6.2 or later, the guest's brakes
-  and gauges follow the host's. Not yet tried in a session.
+  and gauges follow the host's; from 1.6.3 a guest's brake handle text and
+  gradual bail-off work with it. Not yet tried in a session.
 
 ## Not yet
 
