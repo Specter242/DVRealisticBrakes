@@ -1582,6 +1582,21 @@ namespace RealisticBrakes.AdapterCheck
                 Check(hudsonAtRest && hudsonLap && hudsonApplied && hudsonBailed && hudsonLetGo && sendsAsked,
                     "a guest's mirrored Hudson and tender follow the handles and the host's pressures: the handles' text, what's held, and a bail, which sends what was asked");
 
+                // 3e) A tender copying its engine (tracker item 156): the API's cylinder is the stock field it brakes by, and a guest's
+                // mirrored frame, whose host capture has no cylinder for it, leaves that field to the game's copy.
+                var copy = MakeFakeCar(guidB.ToString());
+                var copyAir = (Sim.CarAir)carAirCtor.Invoke(new object[] { copy.brakeSystem, copy, new Core.CarBrake(12, Core.PipeGeometry.Uic()), 0, null });
+                copy.brakeSystem.brakeCylinderPressureUnsmoothed = 3.4f;
+                copyAir.ApplyHostMirror(HudsonMirror(4, 0), mirrorNow);
+                Sim.BrakeSets.StepMirrored(new[] { copyAir }, 1f / 60f);
+                var copyReads = Math.Abs(copyAir.GaugeBar(Core.BrakePart.BrakeCylinder) - 2.4f) < 0.001f && copy.brakeSystem.brakeCylinderPressureUnsmoothed == 3.4f;
+                copy.brakeSystem.brakeCylinderPressureUnsmoothed = 0.9f;
+                Check(copyReads && copyAir.GaugeBar(Core.BrakePart.BrakeCylinder) == 0f
+                      && float.IsNaN(copyAir.GaugeBar(Core.BrakePart.AuxiliaryReservoir))
+                      && Math.Abs(copyAir.GaugeBar(Core.BrakePart.BrakePipe) - 4f) < 0.01f
+                      && Math.Abs(hudsonAir.GaugeBar(Core.BrakePart.BrakeCylinder) - hudsonEngine.Cylinder.GaugeBar) < 0.001,
+                    "a tender copying its engine reads its copied cylinder in the API, and a guest's mirror leaves it to the game's copy");
+
                 // 4) Ordered graduated bail: real sender -> host (TryHandleGuestBail) -> observing guest (OnClientAction)
                 // relay preserves ApplyAmountOnly without reinstating hold, drops older release after newer press, and releases bail holds on disconnect.
                 RealisticBrakes.Main.Settings.Enabled = true;

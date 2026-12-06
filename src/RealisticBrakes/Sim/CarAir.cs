@@ -89,7 +89,16 @@ namespace RealisticBrakes.Sim
         public float ExhaustFlow { get; private set; }
 
         /// <summary>Whether the car has no brake of its own in the model: a tender or slug, whose cylinders the stock code copies from its engine.</summary>
-        private bool CopiesItsEngine => Brake.Valve == null && Brake.Locomotive == null && Brake.VacuumEngine == null;
+        public bool CopiesItsEngine => Brake.Valve == null && Brake.Locomotive == null && Brake.VacuumEngine == null;
+
+        /// <summary>
+        /// <paramref name="part"/>'s pressure now, gauge bar, for the public API; NaN where the car has no such part. A
+        /// copy's cylinder is the stock field the game copies its engine's into, and brakes it by.
+        /// </summary>
+        public float GaugeBar(BrakePart part) =>
+            part == BrakePart.BrakeCylinder && CopiesItsEngine
+                ? Mathf.Max(0f, System.brakeCylinderPressureUnsmoothed - 1f)
+                : (float)(Brake.GaugePressure(part) / Core.Air.Bar);
 
         /// <summary>The car's pipe pressure as the stock field holds it, bar absolute, for its gauge.</summary>
         public float PipeBar => Bar(Stock(Brake.PipeSection.Pressure));

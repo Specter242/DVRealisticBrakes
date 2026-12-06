@@ -62,7 +62,8 @@ var pipe = pressure != null ? (float)pressure.Invoke(null, new object[] { car, "
   - `AuxiliaryReservoir`;
   - `ControlReservoir`: European cars, and engines' distributors;
   - `EmergencyReservoir`: American cars;
-  - `BrakeCylinder`;
+  - `BrakeCylinder`: on a tender or slug working off its engine's
+    cylinders, the pressure the game copied to it, which it brakes with;
   - `MainReservoir` and `EqualizingReservoir`: engines.
 
   It returns NaN where the car has no such part, for a name that isn't one

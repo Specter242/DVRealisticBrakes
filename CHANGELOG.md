@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.4 (2026-12-06)
+
+- Fixed: other mods that read this one's brakes, such as Comms Tablet's
+  Train Status, got no brake reading for a tender that brakes with its
+  engine. They now get its brake cylinder.
+
 ## 1.6.3 (2026-12-02)
 
 - Fixed: as a guest in multiplayer, holding the independent in release

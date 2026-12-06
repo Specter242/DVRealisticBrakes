@@ -36,27 +36,14 @@ namespace RealisticBrakes
         public static float BailOff(TrainCar car) =>
             (float)(Controls.IndependentBailClick.BailFull(car, notice: false) / Core.Air.Bar);
 
-        /// <summary>
-        /// The pressure of <paramref name="part"/> on <paramref name="car"/> now,
-        /// in gauge bar (0 is atmospheric), as this mod's brake has it. The
-        /// parts: <c>BrakePipe</c> (the car's own section of pipe),
-        /// <c>AuxiliaryReservoir</c>, <c>ControlReservoir</c> (European cars and
-        /// engines), <c>EmergencyReservoir</c> (American cars),
-        /// <c>BrakeCylinder</c>, <c>MainReservoir</c> and
-        /// <c>EqualizingReservoir</c> (engines), named without regard to case.
-        /// NaN where the car has no such part, the name is none of these, or
-        /// this mod isn't running the car's brake. These names, units, and
-        /// meanings stay as they are from version to version; this mod's
-        /// internals don't (Fuggschen, 2026-11-07).
-        /// </summary>
-        public static float Pressure(TrainCar car, string part)
+ public static float Pressure(TrainCar car, string part)
         {
             if (!Main.Active || car == null || car.brakeSystem == null || !Core.BrakeParts.TryParse(part, out var which)
                 || !BrakeSets.TryGet(car.brakeSystem, out var air))
                 return float.NaN;
             if (air.IsVacuum)
                 return float.NaN;
-            return (float)(air.Brake.GaugePressure(which) / Core.Air.Bar);
+            return air.GaugeBar(which);
         }
 
  public static float VacuumInches(TrainCar car, string part)
