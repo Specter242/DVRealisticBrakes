@@ -196,3 +196,73 @@ public class WeighedCutTests
         Assert.False(occupied.Record(3, 3.5, rolling, loggable: true));
     }
 }
+
+/// <summary>Which hand brakes a new cut gets (<see cref="Holding.HandBrakesToSet"/>): loaded 80 t cars, as in <see cref="HoldingTests"/>.</summary>
+public class TieDownTests
+{
+    private const double Mass = 80000;
+    private const double HandBrake = 0.652 * Mass * Holding.HandBrakeShare;
+    private const double Rolling = 0.002;
+
+    private static HeldCar[] Cut(int cars, double gradePercent, int handBrakesOn = 0) =>
+        Enumerable.Range(0, cars)
+            .Select(i => new HeldCar(Mass, i < handBrakesOn ? HandBrake : 0, gradePercent / 100, Rolling))
+            .ToArray();
+
+    private static double[] AllCanBeSet(int cars) => Enumerable.Repeat(HandBrake, cars).ToArray();
+
+    private static HeldCar[] With(HeldCar[] cut, IEnumerable<int> set) =>
+        cut.Select((car, i) => set.Contains(i) ? new HeldCar(car.Mass, HandBrake, car.Slope, car.RollingCoefficient) : car).ToArray();
+
+    [Fact]
+    public void TenCarsOnOnePercentGetFourNotTen()
+    {
+        // Three hold them only just (HoldingTests); the margin takes a fourth.
+        var cut = Cut(10, 1);
+        var set = Holding.HandBrakesToSet(cut, AllCanBeSet(10));
+        Assert.Equal(new[] { 0, 1, 2, 3 }, set);
+        var weight = Holding.Weigh(With(cut, set));
+        Assert.True(weight.HoldingForce >= Holding.TieDownMargin * weight.Pull);
+        Assert.False(Holding.Holds(With(cut, set.Take(2))));
+    }
+
+    [Fact]
+    public void TheyGoOnFromTheDownhillEnd()
+    {
+        // Rising toward the last car, the cut is pulled toward its first; falling, toward its last.
+        Assert.Equal(0, Holding.HandBrakesToSet(Cut(10, 1), AllCanBeSet(10))[0]);
+        Assert.Equal(new[] { 9, 8, 7, 6 }, Holding.HandBrakesToSet(Cut(10, -1), AllCanBeSet(10)));
+    }
+
+    [Fact]
+    public void HandBrakesAlreadyOnCount()
+    {
+        var set = Holding.HandBrakesToSet(Cut(10, 1, handBrakesOn: 2), AllCanBeSet(10));
+        Assert.Equal(new[] { 2, 3 }, set);
+    }
+
+    [Fact]
+    public void ACarWithNoHandBrakeToSetIsPassedOver()
+    {
+        var on = AllCanBeSet(10);
+        on[0] = 0;
+        on[1] = 0;
+        Assert.Equal(new[] { 2, 3, 4, 5 }, Holding.HandBrakesToSet(Cut(10, 1), on));
+    }
+
+    [Fact]
+    public void ACutNoHandBrakesCanHoldGetsThemAll() =>
+        Assert.Equal(Enumerable.Range(0, 10), Holding.HandBrakesToSet(Cut(10, 4), AllCanBeSet(10)));
+
+    [Fact]
+    public void ALevelCutGetsNone() => Assert.Empty(Holding.HandBrakesToSet(Cut(10, 0.1), AllCanBeSet(10)));
+
+    [Fact]
+    public void ANineCarInterchangeCutOnTheMurphyGradeGetsAFew()
+    {
+        // About CFS038 (9 cars, 358 t, 0.58 %), as loaded 40 t cars: two hand brakes, not nine.
+        var cut = Enumerable.Range(0, 9).Select(_ => new HeldCar(358000.0 / 9, 0, 0.0058, Rolling)).ToArray();
+        var on = cut.Select(car => 0.652 * car.Mass * Holding.HandBrakeShare).ToArray();
+        Assert.Equal(2, Holding.HandBrakesToSet(cut, on).Count);
+    }
+}

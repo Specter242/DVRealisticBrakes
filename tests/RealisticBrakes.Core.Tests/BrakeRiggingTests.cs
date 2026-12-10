@@ -69,4 +69,19 @@ namespace RealisticBrakes.Core.Tests;
         var multiplier = Hopper.ForceMultiplier(air, 0.5, Empty);
         Assert.Equal(Math.Max(air * Loaded / Empty, 0.5 * Holding.HandBrakeShare), multiplier * Math.Max(air, 0.5), 6);
     }
+    [Fact]
+    public void AnotherModsWeakerHandBrakeIsntHalvedAgain()
+    {
+        // Railway Brake Shoe at 0.4: the game brakes with a factor of 0.4 from a full hand brake. This mod stands its half
+        // aside, so the force is 0.4 of the game's, not 0.2 (tracker item 223).
+        var share = Holding.HandBrakeShareBeside(0.4);
+        Assert.Equal(1, share, 6);
+        Assert.Equal(0.4, Hopper.ForceMultiplier(0, 0.4, Empty, 1, share) * 0.4, 6);
+        // Not reducing (off, or its multiplier at 1): this mod's half, as before.
+        Assert.Equal(Holding.HandBrakeShare, Holding.HandBrakeShareBeside(1), 6);
+        Assert.Equal(Hopper.ForceMultiplier(0.3, 1, Empty), Hopper.ForceMultiplier(0.3, 1, Empty, 1, Holding.HandBrakeShareBeside(1)), 6);
+        // With air too: the greater of the cylinder's share of the rigging and the scaled hand brake.
+        var air = 0.3;
+        Assert.Equal(Math.Max(air * Loaded / Empty, 0.4), Hopper.ForceMultiplier(air, 0.4, Empty, 1, share) * Math.Max(air, 0.4), 6);
+    }
 }

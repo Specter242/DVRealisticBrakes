@@ -59,13 +59,23 @@ namespace RealisticBrakes.Core
         /// whose leverage gives <paramref name="leverage"/> of the loaded
         /// force: <see cref="PeriodLeverage"/> for a car of the period.
         /// </summary>
-        public double ForceMultiplier(double air, double hand, double mass, double leverage)
+        public double ForceMultiplier(double air, double hand, double mass, double leverage) =>
+            ForceMultiplier(air, hand, mass, leverage, Holding.HandBrakeShare);
+
+        /// <summary>
+        /// <see cref="ForceMultiplier(double, double, double, double)"/> with a
+        /// full hand brake giving <paramref name="handShare"/> of the game's
+        /// force (<see cref="Holding.HandBrakeShareBeside"/>), and
+        /// <paramref name="hand"/> the factor the game brakes with from it,
+        /// after any other mod's scaling.
+        /// </summary>
+        public double ForceMultiplier(double air, double hand, double mass, double leverage, double handShare)
         {
             air = Math.Max(0, Math.Min(1, air));
             hand = Math.Max(0, Math.Min(1, hand));
             var share = ForceShare(mass) * leverage;
             var factor = Math.Max(air, hand);
-            return factor > 0.001 ? Math.Max(air * share, hand * Holding.HandBrakeShare) / factor : share;
+            return factor > 0.001 ? Math.Max(air * share, hand * handShare) / factor : share;
         }
 
         /// <summary>

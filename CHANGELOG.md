@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.6.5 (2026-12-10)
+
+- Changed: a newly spawned or loaded cut that its brakes can't hold no
+  longer gets every hand brake on. They go on from the downhill end, only
+  as many as hold it, and the log says how many and what they hold.
+- Fixed: with Railway Brake Shoe's "Reduce handbrake effectiveness" on, a
+  hand brake was weakened by both mods, to a fifth of the game's: a kicked
+  car rolled a long way and hardly squealed. While Railway Brake Shoe
+  reduces it, this mod now leaves the hand brake at that mod's setting,
+  and counts it that way when it ties a new cut down.
+
 ## 1.6.4 (2026-12-06)
 
 - Fixed: other mods that read this one's brakes, such as Comms Tablet's

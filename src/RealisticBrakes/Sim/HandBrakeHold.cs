@@ -434,7 +434,8 @@ namespace RealisticBrakes.Sim
         }
 
         // A cut the game spawned or loaded, weighed once its couplings have formed and it stands (FreshCut.Next): if its
-        // brakes can't hold it, its hand brakes go on. Until then it stays fresh, frozen whenever it stands (Hold).
+        // brakes can't hold it, as many hand brakes go on as hold it without air (Holding.HandBrakesToSet). Until then it
+        // stays fresh, frozen whenever it stands (Hold).
         private void SecureFresh()
         {
             if (fresh.Count == 0 || Net.IsGuest)
@@ -476,17 +477,70 @@ namespace RealisticBrakes.Sim
                 // Weighed last: it works out every car's force.
                 if (!FreshCut.Secures(standing, driven, Weigh(set).Holds))
                     continue;
-                var set_ = 0;
-                foreach (var car in set.cars)
-                    if (car.brakeSystem != null && car.brakeSystem.hasHandbrake && car.brakeSystem.handbrakePosition < 1f)
-                    {
-                        car.brakeSystem.SetHandbrakePosition(1f);
-                        secured.Add(car);
-                        set_++;
-                    }
-                if (set_ > 0)
-                    Main.Mod?.Logger.Log($"Set {set_} hand brakes on a standing cut of {set.cars.Count} cars that its brakes couldn't hold (from {set.firstCar?.ID})");
+                // As few hand brakes as hold it, from the downhill end, not all of them (Holding.HandBrakesToSet).
+                var toSet = Holding.HandBrakesToSet(WeighTieDown(set), handBrakeOn);
+                var cars = set.cars;
+                foreach (var i in toSet)
+                {
+                    cars[i].brakeSystem.SetHandbrakePosition(1f);
+                    secured.Add(cars[i]);
+                }
+                if (toSet.Count > 0)
+                {
+                    held.Clear();
+                    for (var i = 0; i < cars.Count; i++)
+                        if (cars[i] != null)
+                            held.Add(new HeldCar(tieDown[i].Mass, toSet.Contains(i) ? handBrakeOn[i] : tieDown[i].BrakeForce, tieDown[i].Slope,
+                                tieDown[i].RollingCoefficient));
+                    var weight = Holding.Weigh(held);
+                    Main.Mod?.Logger.Log($"Set {toSet.Count} hand brakes on a standing cut of {cars.Count} cars that its brakes couldn't hold (from {set.firstCar?.ID}): " +
+                        $"with them {weight.HoldingForce / 1000:F1} kN holding vs {weight.Pull / 1000:F1} kN gravity pull, without air");
+                }
             }
+        }
+
+        private readonly List<HeldCar> tieDown = new List<HeldCar>();
+        private readonly List<double> handBrakeOn = new List<double>();
+
+        // Weighs a new cut for its tie-down, each car's force without air: its hand brake as it is (tieDown), and all the way
+        // on (handBrakeOn; no more than as it is for a car whose hand brake can't be set). Indexed as set.cars.
+        private List<HeldCar> WeighTieDown(Trainset set)
+        {
+            tieDown.Clear();
+            handBrakeOn.Clear();
+            var cars = set.cars;
+            for (var i = 0; i < cars.Count; i++)
+            {
+                var car = cars[i];
+                if (car == null)
+                {
+                    tieDown.Add(new HeldCar(0, 0, 0, 0));
+                    handBrakeOn.Add(0);
+                    continue;
+                }
+                var brakes = car.brakeSystem;
+                var mass = car.massController != null ? car.massController.TotalMass : 0f;
+                var now = 0.0;
+                var on = 0.0;
+                if (brakes != null)
+                {
+                    // The hand brake's force: its position times its share of the game's force (the rigging's weaker hand
+                    // brake), as the bogies brake by their own mass (Weigh).
+                    var share = BrakeSets.TryGet(brakes, out var air) ? air.HandBrakeForceShare : 1;
+                    var bogieMass = 0f;
+                    foreach (var bogie in car.Bogies)
+                        if (bogie != null && bogie.rb != null)
+                            bogieMass += bogie.rb.mass;
+                    var full = share * StockPerKg(car) * bogieMass * brakes.heatController.overheatReductionFactor;
+                    // As the game will brake with it, after any other mod's scaling (OtherHandBrake).
+                    now = OtherHandBrake.Scaled(brakes.handbrakePosition) * full;
+                    on = brakes.hasHandbrake && brakes.handbrakePosition < 1f ? OtherHandBrake.Scaled(1f) * full : now;
+                }
+                var rolling = car.carLivery != null && car.carLivery.parentType != null ? car.carLivery.parentType.RollingResistanceCoef : 0.002f;
+                tieDown.Add(new HeldCar(mass, now, car.transform.forward.y * Sense(cars, i), rolling));
+                handBrakeOn.Add(on);
+            }
+            return tieDown;
         }
 
         // Hand brakes SecureFresh set come off when a driver takes their cut over (AI Traffic puts its driver on a few frames

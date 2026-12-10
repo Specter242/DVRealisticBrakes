@@ -96,7 +96,7 @@ namespace RealisticBrakes.Sim
                 return false;
             var loadBraking = Main.Settings.LoadBraking;
             var manualEmptyLoaded = Main.Settings.ManualEmptyLoaded;
-            var handbrake = System.handbrakePosition;
+            var handbrake = OtherHandBrake.Scaled(System.handbrakePosition);
             var cylinder = Brake.CylinderGauge;
             var before = valve.Load;
             if (!riggingDirty && forceOverridden
@@ -137,7 +137,7 @@ namespace RealisticBrakes.Sim
                 valve.Load = Rigging.SettingFor(mass);
 
             var multiplier = (float)Rigging.ForceMultiplier(BrakeRigging.StockBrakingFactor(cylinder), handbrake, mass,
-                period ? Rigging.PeriodLeverage : 1);
+                period ? Rigging.PeriodLeverage : 1, HandBrakeForceShare);
             var perKg = stockPerKg * multiplier;
             RiggedPerKg = perKg;
             foreach (var bogie in Car.Bogies)
@@ -156,6 +156,18 @@ namespace RealisticBrakes.Sim
             riggingDirty = false;
             return before != valve.Load;
         }
+
+        /// <summary>
+        /// The share of the game's force a full hand brake gives this car: the
+        /// weaker hand brake's (<see cref="Holding.HandBrakeShare"/>) where the
+        /// rigging sets the force (<see cref="ApplyRigging"/>), else the game's;
+        /// the game's too where another mod already weakens the hand brake
+        /// (<see cref="OtherHandBrake"/>, <see cref="Holding.HandBrakeShareBeside"/>).
+        /// </summary>
+        public double HandBrakeForceShare =>
+            Rigging != null && Brake.Valve != null && Car != null && Main.Settings.BrakeForceFromCar
+                ? Holding.HandBrakeShareBeside(OtherHandBrake.FullScale)
+                : 1;
 
         /// <summary>Gives the bogies back the game's own force per kg.</summary>
         public void RestoreForce()

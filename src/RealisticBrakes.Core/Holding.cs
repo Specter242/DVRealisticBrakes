@@ -36,6 +36,8 @@ namespace RealisticBrakes.Core
         /// </summary>
         public const double HandBrakeShare = 0.5;
 
+ public static double HandBrakeShareBeside(double otherScale) => otherScale < 0.999 ? 1 : HandBrakeShare;
+
         /// <summary>The grip a held, braked wheel has on dry rail, a share of its load (inferred).</summary>
         public const double Adhesion = 0.25;
 
@@ -116,6 +118,45 @@ namespace RealisticBrakes.Core
 
         /// <summary>Whether the cut's brakes hold it where it stands.</summary>
         public static bool Holds(IReadOnlyList<HeldCar> cars) => HoldingForce(cars) >= Pull(cars);
+
+        /// <summary>
+        /// How far the hand brakes set on a new cut hold over gravity's pull
+        /// (<see cref="HandBrakesToSet"/>): a quarter more than the pull, so
+        /// a cut doesn't stand on the edge of holding, where a change of
+        /// grade under one car, or a load, would let it go. A choice made
+        /// here, not from a source.
+        /// </summary>
+        public const double TieDownMargin = 1.25;
+
+ public static List<int> HandBrakesToSet(IReadOnlyList<HeldCar> cars, IReadOnlyList<double> handBrakeOn, double margin = TieDownMargin)
+        {
+            var chosen = new List<int>();
+            var holding = 0.0;
+            var along = 0.0;
+            for (var i = 0; i < cars.Count; i++)
+            {
+                var weight = cars[i].Mass * Gravity;
+                holding += Gripped(cars[i].BrakeForce, weight) + cars[i].RollingCoefficient * weight;
+                along += weight * cars[i].Slope;
+            }
+            var needed = Math.Abs(along) * margin;
+            // A positive pull along the cut is down toward its first car (each car's slope is its rise from first to last).
+            var fromFirst = along >= 0;
+            for (var n = 0; n < cars.Count && holding < needed; n++)
+            {
+                var i = fromFirst ? n : cars.Count - 1 - n;
+                var weight = cars[i].Mass * Gravity;
+                var gain = Gripped(handBrakeOn[i], weight) - Gripped(cars[i].BrakeForce, weight);
+                if (gain <= 0)
+                    continue;
+                chosen.Add(i);
+                holding += gain;
+            }
+            return chosen;
+        }
+
+        // A brake's force, no more than the wheels' grip.
+        private static double Gripped(double force, double weight) => Math.Min(Math.Max(0, force), Adhesion * weight);
 
         /// <summary>
         /// A standing cut's last weighing, kept while nothing it was weighed
