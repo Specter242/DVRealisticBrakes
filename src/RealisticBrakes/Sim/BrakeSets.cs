@@ -472,6 +472,9 @@ namespace RealisticBrakes.Sim
             var previous = new HashSet<BrakeLine>();
             foreach (var system in set.cars)
             {
+                // A tender's coupling decides whether it follows its engine or brakes as a car (TenderRoles): read again if so.
+                if (Patches.TenderRoles.Settle(system))
+                    Drop(system);
                 if (!TryGet(system, out var air))
                 {
                     Drop(system);

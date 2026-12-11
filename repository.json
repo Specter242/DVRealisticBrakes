@@ -2,6 +2,11 @@
   "Releases": [
     {
       "Id": "RealisticBrakes",
+      "Version": "1.6.6",
+      "DownloadUrl": "https://github.com/Specter242/DVRealisticBrakes/releases/download/v1.6.6/RealisticBrakes-1.6.6.zip"
+    },
+    {
+      "Id": "RealisticBrakes",
       "Version": "1.6.5",
       "DownloadUrl": "https://github.com/Specter242/DVRealisticBrakes/releases/download/v1.6.5/RealisticBrakes-1.6.5.zip"
     },

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.6 (2026-12-11)
+
+- Fixed: an auxiliary tender behind a locomotive's main tender (e.g. Tank Car Aux Tender) now brakes as a car with its own valve and cut-out lever instead of copying the locomotive's independent brake.
+
 ## 1.6.5 (2026-12-10)
 
 - Changed: a newly spawned or loaded cut that its brakes can't hold no
