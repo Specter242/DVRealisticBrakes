@@ -37,6 +37,22 @@ public class AarControlValveTests
     }
 
     [Fact]
+    public void RestoredLightApplicationReleasesOnlyWhenThePipeReturns()
+    {
+        var (valve, pipe) = Charged();
+        Hold(valve, pipe, 4.85, 0.6);
+        Assert.True(valve.Applied);
+        var loaded = new AarControlValve();
+        loaded.Restore(valve.AuxiliaryReservoir.Pressure, valve.EmergencyReservoir.Pressure, valve.Cylinder.Pressure, pipe.Pressure);
+        loaded.RestoreLatch(valve.Applied, valve.Emergency, valve.AppliedFrom, valve.QuickServiceDone);
+        Hold(loaded, pipe, 4.95, 1);
+        Assert.True(loaded.Applied);
+        Hold(loaded, pipe, 5, 10);
+        Assert.False(loaded.Applied);
+        Assert.InRange(loaded.Cylinder.GaugeBar, 0, 0.01);
+    }
+
+    [Fact]
     public void FullServiceLevelsTheReservoirAndCylinder()
     {
         var (valve, pipe) = Charged();
@@ -496,7 +512,7 @@ public class AarTrainTests
     [Fact]
     public void ARestoredBrakeWaitsForAFullRiseOverItsReservoir()
     {
-        // Where the reservoir stood when it applied isn't saved.
+        // A stock or legacy save has no pressure at application.
         var valve = new AarControlValve();
         valve.Restore(Air.FromGaugeBar(4.5), Air.FromGaugeBar(5), Air.FromGaugeBar(1.5), Air.FromGaugeBar(4.5));
         var pipe = new Chamber(0.02, Air.FromGaugeBar(4.55));

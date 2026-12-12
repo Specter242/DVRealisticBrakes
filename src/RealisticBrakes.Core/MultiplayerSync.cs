@@ -17,6 +17,84 @@ namespace RealisticBrakes.Core
         VacuumCutIn = 1 << 6,
     }
 
+    [Flags]
+    public enum ValveMirrorFlags : byte
+    {
+        None = 0,
+        American = 1,
+        Applied = 2,
+        Emergency = 4,
+        CylinderRelease = 8,
+        QuickDone = 16,
+        WasCutOut = 32,
+        Vacuum = 64,
+        Pulling = 128,
+    }
+
+    /// <summary>State needed to resume a car's own valve after the host stops supplying samples.</summary>
+    public readonly struct ValveMirror
+    {
+        public readonly ValveMirrorFlags Flags;
+        public readonly float QuickActionPa, EmergencyReservoirPa, AppliedFromPa, BledPipeMinPa;
+        public readonly float UndersidePa, StrokeFraction;
+
+        public ValveMirror(ValveMirrorFlags flags, float quickActionPa = 0, float emergencyReservoirPa = 0,
+            float appliedFromPa = 0, float bledPipeMinPa = 0, float undersidePa = 0, float strokeFraction = 0)
+        {
+            Flags = flags;
+            QuickActionPa = quickActionPa;
+            EmergencyReservoirPa = emergencyReservoirPa;
+            AppliedFromPa = appliedFromPa;
+            BledPipeMinPa = bledPipeMinPa;
+            UndersidePa = undersidePa;
+            StrokeFraction = strokeFraction;
+        }
+
+        public bool Has(ValveMirrorFlags flag) => (Flags & flag) != 0;
+
+        // Zero means unknown for the two optional absolute air pressures. Neither can be zero in service.
+        public static ValveMirror Capture(CarBrake brake)
+        {
+            var ab = brake.ControlValve;
+            if (ab != null)
+            {
+                var flags = ValveMirrorFlags.American;
+                if (ab.Applied) flags |= ValveMirrorFlags.Applied;
+                if (ab.Emergency) flags |= ValveMirrorFlags.Emergency;
+                if (ab.CylinderReleaseOpen) flags |= ValveMirrorFlags.CylinderRelease;
+                if (ab.QuickServiceDone) flags |= ValveMirrorFlags.QuickDone;
+                if (ab.WasCutOut) flags |= ValveMirrorFlags.WasCutOut;
+                return new ValveMirror(flags, (float)ab.QuickActionChamber.Pressure, (float)ab.EmergencyReservoir.Pressure,
+                    double.IsPositiveInfinity(ab.AppliedFrom) ? 0 : (float)ab.AppliedFrom,
+                    double.IsPositiveInfinity(ab.BledPipeMin) ? 0 : (float)ab.BledPipeMin);
+            }
+            var vacuum = brake.VacuumCylinder;
+            if (vacuum == null)
+                return default;
+            return new ValveMirror(ValveMirrorFlags.Vacuum | (vacuum.Pulling ? ValveMirrorFlags.Pulling : 0),
+                undersidePa: (float)vacuum.Underside.Pressure, strokeFraction: (float)(vacuum.Travel / vacuum.Spec.Stroke));
+        }
+
+        public bool IsValid(bool vacuum)
+        {
+            if (Flags == ValveMirrorFlags.None)
+                return true;
+            if (vacuum)
+                return (Flags & ~ValveMirrorFlags.Pulling) == ValveMirrorFlags.Vacuum
+                    && CarBrakeMirror.ValidPressure(UndersidePa) && StrokeFraction >= 0 && StrokeFraction <= 1;
+            return Has(ValveMirrorFlags.American) && !Has(ValveMirrorFlags.Vacuum | ValveMirrorFlags.Pulling)
+                && (!Has(ValveMirrorFlags.Emergency | ValveMirrorFlags.CylinderRelease) || Has(ValveMirrorFlags.Applied))
+                && CarBrakeMirror.ValidPressure(QuickActionPa) && CarBrakeMirror.ValidPressure(EmergencyReservoirPa)
+                && CarBrakeMirror.ValidPressure(AppliedFromPa) && CarBrakeMirror.ValidPressure(BledPipeMinPa);
+        }
+
+        internal bool DiffersFrom(in ValveMirror other) =>
+            Flags != other.Flags || Math.Abs(QuickActionPa - other.QuickActionPa) > 200f
+            || Math.Abs(EmergencyReservoirPa - other.EmergencyReservoirPa) > 200f
+            || Math.Abs(AppliedFromPa - other.AppliedFromPa) > 200f || Math.Abs(BledPipeMinPa - other.BledPipeMinPa) > 200f
+            || Math.Abs(UndersidePa - other.UndersidePa) > 20f || Math.Abs(StrokeFraction - other.StrokeFraction) > 0.001f;
+    }
+
  public readonly struct CarBrakeMirror
     {
         public const float MaxPressurePa = 20f * (float)Air.Bar;
@@ -36,7 +114,8 @@ namespace RealisticBrakes.Core
             float steamFlow,
             byte frontVentFlow,
             byte rearVentFlow,
-            CarBrakeMirrorFlags flags)
+            CarBrakeMirrorFlags flags,
+            ValveMirror valve = default)
         {
             PipePa = pipePa;
             CylinderPa = cylinderPa;
@@ -52,8 +131,10 @@ namespace RealisticBrakes.Core
             FrontVentFlow = frontVentFlow;
             RearVentFlow = rearVentFlow;
             Flags = flags;
+            Valve = valve;
         }
 
+        public ValveMirror Valve { get; }
         public float PipePa { get; }
         public float CylinderPa { get; }
         public float AuxPa { get; }
@@ -79,7 +160,8 @@ namespace RealisticBrakes.Core
 
         /// <summary>Whether every field is finite and within physical bounds.</summary>
         public bool IsValid() =>
-            ValidPressure(PipePa)
+            Valve.IsValid(IsVacuum)
+            && ValidPressure(PipePa)
             && ValidPressure(CylinderPa)
             && ValidPressure(AuxPa)
             && ValidPressure(ControlPa)
@@ -94,6 +176,7 @@ namespace RealisticBrakes.Core
         /// <summary>Whether this reading differs enough from <paramref name="other"/> to warrant an unreliable mirror update.</summary>
         public bool DiffersFrom(in CarBrakeMirror other) =>
             Flags != other.Flags
+            || Valve.DiffersFrom(other.Valve)
             || FrontVentFlow != other.FrontVentFlow
             || RearVentFlow != other.RearVentFlow
             || Math.Abs(PipePa - other.PipePa) > 200f
@@ -120,7 +203,7 @@ namespace RealisticBrakes.Core
         public static float UnquantizeVent(byte value) => value / 255f;
 
         private static bool Finite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
-        private static bool ValidPressure(float v) => Finite(v) && v >= 0f && v <= MaxPressurePa;
+        internal static bool ValidPressure(float v) => Finite(v) && v >= 0f && v <= MaxPressurePa;
         private static bool ValidFlow(float v) => Finite(v) && v >= -MaxFlow && v <= MaxFlow;
     }
 

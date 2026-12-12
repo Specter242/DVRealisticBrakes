@@ -209,6 +209,23 @@ namespace RealisticBrakes.Sim
                 CarLever.SetLever(air, kind, notch);
         }
 
+        // Seed only missing positions. A host update may already be waiting for this car's first model.
+        internal static void RememberSavedLevers(CarAir air)
+        {
+            var positions = levers.GetOrCreateValue(air.Car);
+            void Remember(CarLeverKind kind)
+            {
+                var notch = CarLever.LeverNotch(air, kind);
+                if (notch >= 0 && !positions.ContainsKey(kind))
+                    positions.Add(kind, (byte)notch);
+            }
+            Remember(CarLeverKind.IsolatingCock);
+            Remember(CarLeverKind.BrakingMode);
+            Remember(CarLeverKind.Retainer);
+            if (Main.Settings.ManualEmptyLoaded)
+                Remember(CarLeverKind.EmptyLoaded);
+        }
+
         /// <summary>
         /// This game's player moved <paramref name="car"/>'s
         /// <paramref name="kind"/> lever to <paramref name="notch"/>:
@@ -429,6 +446,11 @@ namespace RealisticBrakes.Sim
                 s.ChargingPressure = ChargingPressure;
             }
 
+            // These settings are baked into each car's valves when the model is built.
+            public bool RequiresRebuild(ModelSettings previous) =>
+                Equipment != previous.Equipment || EveryEngineUsesSetting != previous.EveryEngineUsesSetting
+                || (Equipment == Equipment.Russian && Mathf.Abs(ChargingPressure - previous.ChargingPressure) >= 0.001f);
+
             public bool SameAs(ModelSettings o) =>
                 Enabled == o.Enabled && Equipment == o.Equipment && BrakeForceFromCar == o.BrakeForceFromCar && FreightMode == o.FreightMode
                 && ManualEmptyLoaded == o.ManualEmptyLoaded && WidenTrainBrakeHandles == o.WidenTrainBrakeHandles && LoadBraking == o.LoadBraking
@@ -455,19 +477,7 @@ namespace RealisticBrakes.Sim
             if (OwnSettings == null)
                 OwnSettings = mine;
             HostSettings = host;
-            var equipment = settings.Equipment;
-            var everyEngine = settings.EveryEngineUsesSetting;
-            host.To(settings);
-            settings.AcceptLoaded();
-            if (equipment != settings.Equipment || everyEngine != settings.EveryEngineUsesSetting)
-            {
-                BrakeSets.Invalidate();
-                TractionCuts.Reset();
-            }
-            if (!settings.Enabled)
-                TractionCuts.ReleaseAll();
-            // The cars' lever rows for the host's equipment and empty/loaded setting.
-            CarLevers.RefitAll();
+            ApplySessionSettings(settings, host);
             var version = Main.Mod?.Info.Version;
             var flavorMismatch = !string.IsNullOrEmpty(hostFlavor) && hostFlavor != Main.BuildFlavor;
             if (hostVersion != version || flavorMismatch)
@@ -495,12 +505,17 @@ namespace RealisticBrakes.Sim
             var settings = Main.Settings;
             if (settings == null || OwnSettings == null)
                 return;
-            var equipment = settings.Equipment;
-            var everyEngine = settings.EveryEngineUsesSetting;
-            OwnSettings.Value.To(settings);
+            var own = OwnSettings.Value;
             OwnSettings = null;
+            ApplySessionSettings(settings, own);
+        }
+
+        private static void ApplySessionSettings(Settings settings, ModelSettings next)
+        {
+            var rebuild = next.RequiresRebuild(ModelSettings.From(settings));
+            next.To(settings);
             settings.AcceptLoaded();
-            if (equipment != settings.Equipment || everyEngine != settings.EveryEngineUsesSetting)
+            if (rebuild)
             {
                 BrakeSets.Invalidate();
                 TractionCuts.Reset();

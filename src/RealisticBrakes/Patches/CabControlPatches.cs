@@ -13,6 +13,7 @@ namespace RealisticBrakes.Patches
     /// <item>makes an E-T engine's independent the S-6 (<see cref="IndependentHandle"/>);</item>
     /// <item>gives the brake controls text by the cursor saying where they stand (<see cref="CabValveHover"/>);</item>
     /// <item>widens the train brake handle (<see cref="TrainBrakeHandle"/>) before it builds its joint a frame later;</item>
+    /// <item>takes a custom engine's own Angleichen button (<see cref="AdjustButton"/>);</item>
     /// <item>adds the equalizing reservoir's hand to a steam engine's gauges (<see cref="BrakeGauges"/>).</item>
     /// </list>
     /// Not part of the brake itself: if these patches fail to apply, or one of
@@ -42,6 +43,7 @@ namespace RealisticBrakes.Patches
             // Shown only while the model runs, so fitted either way.
             Try("brake valve text", () => CabValveHover.Attach(car, cab));
             Try("the vacuum brake's text", () => VacuumHover.Attach(car, cab));
+            Try("Angleichen button", () => AdjustButton.Fit(car, cab != null ? cab.transform : null));
             if (!Main.Active)
                 return;
             Try("the S-6 independent", () =>
@@ -125,6 +127,15 @@ namespace RealisticBrakes.Patches
             catch (System.Exception e)
             {
                 Main.Mod?.Logger.Warning($"A car's outside controls have no vacuum brake text: {e.GetBaseException().GetType().Name}: {e.GetBaseException().Message}");
+            }
+            try
+            {
+                if (__instance.SimController != null && __instance.loadedExternalInteractables != null)
+                    AdjustButton.Fit(__instance, __instance.loadedExternalInteractables.transform);
+            }
+            catch (System.Exception e)
+            {
+                Main.Mod?.Logger.Warning($"A car's outside Angleichen button does nothing: {e.GetBaseException().GetType().Name}: {e.GetBaseException().Message}");
             }
             // An engine with no cab interior is driven from its outside controls (the WE-4U's desks), which no cab's
             // controls are set up from: its brake handles are fitted here. An engine with a cab is fitted as its cab sets up.

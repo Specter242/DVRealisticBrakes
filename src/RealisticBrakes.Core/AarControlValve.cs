@@ -305,7 +305,12 @@ namespace RealisticBrakes.Core
         // The empty setting's share of loaded cylinder pressure.
         private double emptyRatio = 1;
 
-        // Where the auxiliary reservoir stood when the brake applied, Pa; unknown (never reached) for one restored applied.
+        /// <summary>Auxiliary pressure at application, absolute Pa. Unknown for an older save or stock brake.</summary>
+        public double AppliedFrom => appliedFrom;
+
+        /// <summary>Whether the quick-service jump has finished in this application.</summary>
+        public bool QuickServiceDone => quickServiceDone;
+
         private double appliedFrom = double.PositiveInfinity;
 
         // Lowest pipe pressure seen while the brake cylinder release valve stands open, Pa; +Inf when closed.
@@ -344,13 +349,17 @@ namespace RealisticBrakes.Core
         }
 
         /// <summary>Sets the latch as saved.</summary>
-        public void RestoreLatch(bool applied, bool emergency)
+        public void RestoreLatch(bool applied, bool emergency) =>
+            RestoreLatch(applied, emergency, double.PositiveInfinity, true);
+
+        /// <summary>Restores the application including the pressure to which the pipe must return for a light application.</summary>
+        public void RestoreLatch(bool applied, bool emergency, double from, bool quickDone)
         {
-            appliedFrom = double.PositiveInfinity;
+            appliedFrom = applied && from >= Air.Atmosphere ? from : double.PositiveInfinity;
             bledPipeMin = double.PositiveInfinity;
             Applied = applied;
             Emergency = applied && emergency;
-            quickServiceDone = applied;
+            quickServiceDone = applied && quickDone;
             CylinderReleaseOpen = false;
         }
 
@@ -394,6 +403,30 @@ namespace RealisticBrakes.Core
 
         // Whether the valve was cut out at its last step.
         private bool cutOut;
+        internal bool WasCutOut => cutOut;
+
+        /// <summary>Resume the host's emergency detector and application after a mirror update.</summary>
+        public void MirrorState(in CarBrakeMirror state)
+        {
+            var valve = state.Valve;
+            if (!valve.Has(ValveMirrorFlags.American))
+            {
+                // Older hosts only send the pipe, auxiliary and cylinder. Start the detector level with the
+                // pipe so the fall since the last local step isn't mistaken for an instantaneous drop.
+                Restore(state.AuxPa, EmergencyReservoir.Pressure, state.CylinderPa, state.PipePa);
+                cutOut = Isolated;
+                return;
+            }
+            AuxiliaryReservoir.Pressure = state.AuxPa;
+            Cylinder.Pressure = state.CylinderPa;
+            QuickActionChamber.Pressure = valve.QuickActionPa;
+            EmergencyReservoir.Pressure = valve.EmergencyReservoirPa;
+            cutOut = valve.Has(ValveMirrorFlags.WasCutOut);
+            RestoreLatch(valve.Has(ValveMirrorFlags.Applied), valve.Has(ValveMirrorFlags.Emergency),
+                valve.AppliedFromPa, valve.Has(ValveMirrorFlags.QuickDone));
+            RestoreCylinderRelease(valve.Has(ValveMirrorFlags.CylinderRelease),
+                valve.BledPipeMinPa > 0 ? valve.BledPipeMinPa : double.PositiveInfinity);
+        }
 
         public void Step(Chamber pipe, double dt)
         {

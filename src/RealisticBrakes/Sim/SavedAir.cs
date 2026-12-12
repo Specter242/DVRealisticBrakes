@@ -62,6 +62,8 @@ namespace RealisticBrakes.Sim
             if (engine != null)
             {
                 WriteValve(entry, engine.Distributor, "loco");
+                // The independent can fill the relay's output with no automatic demand at the pilot.
+                entry["pilot"] = CarAir.Bar(engine.Distributor.Cylinder.Pressure);
                 entry["bailed"] = CarAir.Bar(engine.BailedOff);
                 if (engine.HeldAutomatic > 0)
                     entry["held"] = CarAir.Bar(engine.HeldAutomatic);
@@ -108,6 +110,10 @@ namespace RealisticBrakes.Sim
             entry["isolated"] = valve.Isolated;
             entry["applied"] = valve.Applied;
             entry["emergency"] = valve.Emergency;
+            if (valve.Applied && !double.IsInfinity(valve.AppliedFrom))
+                entry["appliedFrom"] = CarAir.Bar(valve.AppliedFrom);
+            if (valve.Applied)
+                entry["quickDone"] = valve.QuickServiceDone;
             entry["cylinderRelease"] = valve.CylinderReleaseOpen;
             if (valve.CylinderReleaseOpen && !double.IsNaN(valve.BledPipeMin) && !double.IsInfinity(valve.BledPipeMin))
                 entry["bledPipeMin"] = CarAir.Bar(valve.BledPipeMin);
@@ -128,7 +134,9 @@ namespace RealisticBrakes.Sim
             var applied = (bool?)entry["applied"];
             if (applied.HasValue)
             {
-                valve.RestoreLatch(applied.Value, (bool?)entry["emergency"] ?? false);
+                var from = (float?)entry["appliedFrom"];
+                valve.RestoreLatch(applied.Value, (bool?)entry["emergency"] ?? false,
+                    from.HasValue ? CarAir.Pa(from.Value) : double.PositiveInfinity, (bool?)entry["quickDone"] ?? true);
                 // A bled car stays released until its pipe is recharged.
                 var bledMin = (float?)entry["bledPipeMin"];
                 valve.RestoreCylinderRelease((bool?)entry["cylinderRelease"] ?? false,
@@ -175,6 +183,13 @@ namespace RealisticBrakes.Sim
                 return;
             pending.Remove(air.System);
             Read(entry, air.Brake);
+            if (air.Brake.Valve != null && air.Car != null)
+            {
+                var family = (string)entry["family"];
+                if (family == null && air.Brake.Distributor != null || family == "AAR" && air.Brake.ControlValve != null
+                    || family == "VAC" && air.Brake.VacuumCylinder != null)
+                    Net.RememberSavedLevers(air);
+            }
             var zone = (int?)entry["zone"];
             if (zone.HasValue && HasEngine(air.Brake) && air.Car != null && TrainBrakeHandle.Stays((HandleZone)zone.Value, air.System))
                 TrainBrakeHandle.SetRemoteZone(air.Car, (HandleZone)zone.Value, TrainBrakeHandle.LocalHand);
@@ -205,6 +220,9 @@ namespace RealisticBrakes.Sim
             if (engine != null && (family == null || family == "AAR"))
             {
                 ReadValve(entry, engine.Distributor, "loco");
+                var pilot = (float?)entry["pilot"];
+                if (pilot >= 1f)
+                    engine.Distributor.Cylinder.Pressure = CarAir.Pa(pilot.Value);
                 engine.BailedOff = ((float?)entry["bailed"] ?? 0f) * Air.Bar;
                 // An E-T engine's brake held through release (none on other engines).
                 if (engine.Spec.HoldsAutomaticBrake)

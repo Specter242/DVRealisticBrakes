@@ -416,7 +416,10 @@ for what it does.
   full and holding graduates off), even with the click turned off.
 - **Angleichen key** (European brake valves): unbound until you set it.
   Held, it raises the brake pipe slowly, to at most 5.5 bar, to free car
-  brakes that stick at 5.0; let go, it comes down at 0.1 bar a minute.
+  brakes that stick at 5.0; let go, it comes down at 0.1 bar a minute. A
+  custom engine can have a working button for it in its cab: a control whose
+  object has "Angleichen" in its name (a Custom Car Loader Button Proxy
+  with Is Toggle and Is Toggling Back on).
 
 ## Compatibility
 

@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6.7 (2026-12-12)
+
+- New, for makers of custom engines: a cab button can work as Angleichen. Put
+  "Angleichen" in the name of the button's object, and in its Custom Car
+  Loader Button Proxy turn on Is Toggle and Is Toggling Back, so it can be
+  held.
+- Fixed: on the 70t Flatcar (Nexus mod 1813), the brake levers floated below
+  the car's side.
+- Fixed: after loading a save made with the independent on, the engine's
+  brakes released too slowly. Applies to new saves.
+- Fixed: after loading a save made early in a light application, an American
+  car's brakes could stay slightly on. Applies to new saves.
+- Fixed: changing the brake equipment settings after loading a save could
+  reset the cars' cut-out, G/P, and retainer levers.
+- Fixed, multiplayer guests: a false emergency on American equipment when the
+  host's updates paused, and a released vacuum brake that read as applied.
+  Host and guest both need this version.
+- Fixed, multiplayer guests: a change to the host's Russian charging pressure
+  now takes effect at once, and your own returns when you leave.
+
 ## 1.6.6 (2026-12-11)
 
 - Fixed: an auxiliary tender behind a locomotive's main tender (e.g. Tank Car Aux Tender) now brakes as a car with its own valve and cut-out lever instead of copying the locomotive's independent brake.

@@ -114,17 +114,11 @@ namespace RealisticBrakes
             host.To(this);
         }
 
-        private Equipment drawnEquipment = Equipment.European;
-        private bool drawnEveryEngine;
-        private float drawnCharging = 5.0f;
         private Sim.Net.ModelSettings drawnModel;
 
         /// <summary>Notes the equipment as loaded, so only a change of it re-reads the cars.</summary>
         public void AcceptLoaded()
         {
-            drawnEquipment = Equipment;
-            drawnEveryEngine = EveryEngineUsesSetting;
-            drawnCharging = ChargingPressure;
             drawnLevers = (Enabled, Equipment, ManualEmptyLoaded, BrakeForceFromCar);
             drawnModel = Sim.Net.ModelSettings.From(this);
         }
@@ -142,12 +136,9 @@ namespace RealisticBrakes
                 if (!host.SameAs(Sim.Net.ModelSettings.From(this)))
                     host.To(this);
             }
-            if (Equipment != drawnEquipment || EveryEngineUsesSetting != drawnEveryEngine
-                || (Equipment == Equipment.Russian && Mathf.Abs(ChargingPressure - drawnCharging) > 0.001f))
+            var model = Sim.Net.ModelSettings.From(this);
+            if (model.RequiresRebuild(drawnModel))
             {
-                drawnEquipment = Equipment;
-                drawnEveryEngine = EveryEngineUsesSetting;
-                drawnCharging = ChargingPressure;
                 Sim.BrakeSets.Invalidate();
                 Sim.TractionCuts.Reset();
             }
@@ -159,7 +150,6 @@ namespace RealisticBrakes
                 drawnLevers = levers;
                 Controls.CarLevers.RefitAll();
             }
-            var model = Sim.Net.ModelSettings.From(this);
             if (!model.SameAs(drawnModel))
             {
                 drawnModel = model;

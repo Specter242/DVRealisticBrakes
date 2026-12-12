@@ -97,6 +97,7 @@ namespace RealisticBrakes.Core
         private readonly double fullForce;
         private double travel;
         private bool pulling;
+        internal bool Pulling => pulling;
         private double emptyShare = 1;
 
         public VacuumCylinder(VacuumCylinderSpec spec = null)
@@ -179,6 +180,28 @@ namespace RealisticBrakes.Core
             underside.Pressure = undersidePressure;
             BalancePiston();
             UpdateForce();
+        }
+
+        /// <summary>Mirror each side of the piston and its displacement, including travel between the stops.</summary>
+        public void MirrorState(in CarBrakeMirror state)
+        {
+            var valve = state.Valve;
+            pulling = valve.Has(ValveMirrorFlags.Pulling);
+            if (valve.Has(ValveMirrorFlags.Vacuum))
+            {
+                SetPiston(valve.StrokeFraction * spec.Stroke);
+                chamber.Pressure = state.AuxPa;
+                underside.Pressure = valve.UndersidePa;
+                UpdateForce();
+            }
+            else
+            {
+                // Older hosts have no underside reading. Use the branch's pipe as on a stock load.
+                Restore(state.AuxPa, state.PipePa);
+            }
+            // The host's equivalent includes its load setting even if the guest's rigging hasn't caught up.
+            equivalent.Pressure = state.CylinderPa;
+            ForceShare = Math.Max(0, state.CylinderPa - Air.Atmosphere - BrakeRigging.StockTakeUp) / BrakeRigging.StockSpan;
         }
 
         /// <summary>A short pull on the cord: air into the chamber until the piston falls, and the car stays released.</summary>

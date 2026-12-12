@@ -10,6 +10,9 @@ namespace RealisticBrakes.Controls
 
         private TrainCar heldOn;
 
+        // Whether the key or the button was down last frame, to say once that a valve has no Angleichen.
+        private bool wasDown;
+
         /// <summary>Whether anyone holds the key on <paramref name="car"/>.</summary>
         public static bool Held(TrainCar car) => car != null && holders.ContainsKey(car);
 
@@ -83,8 +86,9 @@ namespace RealisticBrakes.Controls
             Net.Tick();
             var key = Main.Settings?.AdjustKey;
             var car = PlayerManager.Car;
-            var down = key != null && key.keyCode != KeyCode.None && Main.Active && key.Pressed()
-                && car != null && car.brakeSystem != null && BrakeSets.TryGet(car.brakeSystem, out var air) && Adjustable(air);
+            // Only the engine the player is on: a button another player presses comes from them, as their key does.
+            var asked = car != null && ((key != null && key.keyCode != KeyCode.None && key.Pressed()) || AdjustButton.On(car));
+            var down = asked && Main.Active && car.brakeSystem != null && BrakeSets.TryGet(car.brakeSystem, out var air) && Adjustable(air);
             if (down && heldOn != car)
             {
                 LetGo();
@@ -95,8 +99,9 @@ namespace RealisticBrakes.Controls
             }
             else if (!down && heldOn != null)
                 LetGo();
-            else if (key != null && key.keyCode != KeyCode.None && key.Down() && car != null && !down)
+            else if (asked && !wasDown && !down)
                 Notice.Show("No Angleichen on this engine's brake valve");
+            wasDown = asked;
         }
 
         private void OnDisable() => LetGo();

@@ -358,14 +358,12 @@ namespace RealisticBrakes.Sim
             var valve = Brake.Valve;
             var engine = Brake.Locomotive;
             var vacuumEngine = Brake.VacuumEngine;
-            var vacuumCylinder = Brake.VacuumCylinder;
 
             var cylinderPa = valve != null ? (float)valve.Cylinder.Pressure
                 : engine != null ? (float)engine.Cylinder.Pressure
                 : vacuumEngine != null ? (float)vacuumEngine.Cylinder.Pressure
                 : (float)Air.Atmosphere;
             var auxPa = valve != null ? (float)valve.AuxiliaryReservoir.Pressure
-                : vacuumCylinder != null ? (float)vacuumCylinder.Chamber.Pressure
                 : engine != null ? (float)engine.Distributor.AuxiliaryReservoir.Pressure
                 : pipePa;
             var controlPa = Brake.Distributor != null ? (float)Brake.Distributor.ControlReservoir.Pressure
@@ -424,7 +422,7 @@ namespace RealisticBrakes.Sim
                 ClampFlow(steamFlow),
                 frontVent,
                 rearVent,
-                flags);
+                flags, ValveMirror.Capture(Brake));
         }
 
         private static float ClampPressure(float pa) =>
@@ -460,24 +458,21 @@ namespace RealisticBrakes.Sim
             var valve = Brake.Valve;
             if (valve != null)
             {
-                valve.Cylinder.Pressure = state.CylinderPa;
-                valve.AuxiliaryReservoir.Pressure = state.AuxPa;
-                if (Brake.Distributor != null)
-                    Brake.Distributor.ControlReservoir.Pressure = state.ControlPa;
+                if (Brake.ControlValve != null)
+                    Brake.ControlValve.MirrorState(state);
+                else if (Brake.VacuumCylinder != null)
+                    Brake.VacuumCylinder.MirrorState(state);
+                else
+                {
+                    valve.Cylinder.Pressure = state.CylinderPa;
+                    valve.AuxiliaryReservoir.Pressure = state.AuxPa;
+                    if (Brake.Distributor != null)
+                        Brake.Distributor.ControlReservoir.Pressure = state.ControlPa;
+                }
                 if (bs != null)
                 {
                     bs.auxReservoirPressure = Bar(Stock(state.AuxPa));
                     bs.controlReservoirPressure = Bar(Stock(Brake.Distributor != null ? state.ControlPa : state.AuxPa));
-                    bs.brakeCylinderPressureUnsmoothed = Bar(state.CylinderPa);
-                }
-            }
-            else if (Brake.VacuumCylinder != null)
-            {
-                Brake.VacuumCylinder.Chamber.Pressure = state.AuxPa;
-                if (bs != null)
-                {
-                    bs.auxReservoirPressure = Bar(Stock(state.AuxPa));
-                    bs.controlReservoirPressure = Bar(Stock(state.AuxPa));
                     bs.brakeCylinderPressureUnsmoothed = Bar(state.CylinderPa);
                 }
             }

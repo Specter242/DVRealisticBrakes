@@ -16,7 +16,7 @@ namespace RealisticBrakes.AdapterCheck
     /// resolves, every parameter Harmony injects by name exists on its
     /// target, and the internal field the adapter writes is there.
     /// </summary>
-    internal static class Program
+    internal static partial class Program
     {
         private static int failures;
 
@@ -139,7 +139,10 @@ namespace RealisticBrakes.AdapterCheck
             }
 
             CheckSaveRoundTrip();
+            CheckContinuity();
             CheckBailClick();
+            Check(Controls.AdjustButton.IsNamed("C_Angleichen_Button") && Controls.AdjustButton.IsNamed("ANGLEICHEN (1)") && !Controls.AdjustButton.IsNamed("C_Horn") && !Controls.AdjustButton.IsNamed(null),
+                "a cab control named for Angleichen is taken as its button, and no other");
             CheckSettingDefaults();
             CheckPumpSteam();
             CheckMultiplayer();
@@ -1151,6 +1154,8 @@ namespace RealisticBrakes.AdapterCheck
             var maxWireBytes = (int)mirrorPacketType.GetField("MaxUncompressedWireBytes").GetValue(null);
             var fullHeartbeat = Activator.CreateInstance(mirrorPacketType);
             mirrorPacketType.GetField("Sequence").SetValue(fullHeartbeat, (uint)9001);
+            var withValves = mirrorPacketType.GetField("WithValves");
+            withValves.SetValue(fullHeartbeat, true);
             var hbEntries = (System.Collections.IList)mirrorPacketType.GetField("Entries").GetValue(fullHeartbeat);
             for (var i = 0; i < maxMirrorEntries; i++)
             {
@@ -1165,7 +1170,9 @@ namespace RealisticBrakes.AdapterCheck
                     (float)Core.Air.FromAbsoluteBar(4.1),
                     (float)Core.Air.FromAbsoluteBar(8.3),
                     0f, 12.1f + i, 5.3f + i, 0.7f, 0.18f, (byte)(i * 10), (byte)(i * 5),
-                    Core.CarBrakeMirrorFlags.HasEqualizing | Core.CarBrakeMirrorFlags.HasMainRes | Core.CarBrakeMirrorFlags.VacuumCutIn));
+                    Core.CarBrakeMirrorFlags.None,
+                    new Core.ValveMirror(Core.ValveMirrorFlags.American | Core.ValveMirrorFlags.Applied,
+                        5e5f, 6e5f, 6e5f)));
                 hbEntries.Add(eb);
             }
             byte[] hbRaw;
@@ -1182,6 +1189,8 @@ namespace RealisticBrakes.AdapterCheck
             var mpDir = Path.Combine(dvDir, "Mods", "Multiplayer");
             var mpCoreDll = Path.Combine(mpDir, "Multiplayer.dll");
             var liteNetDll = Path.Combine(mpDir, "LiteNetLib.dll");
+            var truncated = DeserializePacket(mirrorPacketType, hbRaw.Take(hbRaw.Length - 1).ToArray());
+            Check(!(bool)mirrorPacketType.GetField("Valid").GetValue(truncated), "reject a truncated American valve entry");
             var wrappedOk = hbRaw.Length == maxWireBytes && hbRaw.Length < 900;
             if (File.Exists(mpCoreDll) && File.Exists(liteNetDll))
             {
@@ -1223,14 +1232,55 @@ namespace RealisticBrakes.AdapterCheck
             try
             {
                 settingsProp.SetValue(null, new Settings { Enabled = true, Equipment = Equipment.European });
+                Core.CarBrakeMirror SendSample(Core.CarBrakeMirror sample, bool extended)
+                {
+                    var packet = Activator.CreateInstance(mirrorPacketType);
+                    withValves.SetValue(packet, extended);
+                    var entry = Activator.CreateInstance(mirrorEntryType);
+                    mirrorEntryType.GetField("CarGuid").SetValue(entry, guidA);
+                    mirrorEntryType.GetField("State").SetValue(entry, sample);
+                    var entries = (System.Collections.IList)mirrorPacketType.GetField("Entries").GetValue(packet);
+                    for (var i = 0; i < (extended ? 1 : 12); i++)
+                        entries.Add(entry);
+                    var received = RoundTripPacket(mirrorPacketType, packet, out var end);
+                    var result = (System.Collections.IList)mirrorPacketType.GetField("Entries").GetValue(received);
+                    if (!end || !(bool)mirrorPacketType.GetField("Valid").GetValue(received) || result.Count != entries.Count)
+                        throw new InvalidDataException("mirror sample did not survive serialization");
+                    return (Core.CarBrakeMirror)mirrorEntryType.GetField("State").GetValue(result[0]);
+                }
+                CheckMirrorContinuity(sample => SendSample(sample, true));
+                var older = TestAir(new Core.CarBrake(15, null, new Core.AarControlValve()));
+                older.Brake.ChargeTo(Core.Air.FromGaugeBar(5));
+                var olderSample = SendSample(older.CaptureHostMirror(), false);
+                older.Brake.ControlValve.QuickActionChamber.Pressure = Core.Air.FromGaugeBar(6);
+                older.ApplyHostMirror(olderSample);
+                older.Brake.Step(0.002);
+                Check(olderSample.Valve.Flags == Core.ValveMirrorFlags.None && !older.Brake.ControlValve.Emergency
+                    && mirrorBytes.Length == 6 + 65, "old 12-car batches read and legacy hosts restart the detector at pipe pressure");
+
+                var vacuumHost = TestAir(new Core.CarBrake(15, Core.PipeGeometry.VacuumTrainPipe(), new Core.VacuumCylinder()));
+                vacuumHost.Brake.ChargeTo(Core.Vacuum.FromInches(21));
+                var vacuumGuest = TestAir(new Core.CarBrake(15, Core.PipeGeometry.VacuumTrainPipe(), new Core.VacuumCylinder()));
+                vacuumGuest.ApplyHostMirror(SendSample(vacuumHost.CaptureHostMirror(), false));
+                Check(Core.Vacuum.ReadInches(vacuumGuest.Brake, "BrakeCylinder") < 0.001,
+                    "a legacy vacuum mirror estimates the underside from the pipe on a released car");
+
                 var ackWithCaps = linkType.GetMethod("TryRecordSettingsAckWithCaps", priv);
                 var shouldMirror = linkType.GetMethod("ShouldSendMirrorTo", priv);
                 var forgetGuest = linkType.GetMethod("ForgetGuest", priv);
                 var capMirror = (byte)linkType.GetField("SyncCapMirror", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).GetValue(null);
+                var shouldExtend = linkType.GetMethod("SendValveStateTo", priv);
+                var localCaps = (byte)linkType.GetField("LocalSyncCaps", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
                 var legacyAck = new object[] { (byte)2, (byte)0, (uint)0 };
                 ackWithCaps.Invoke(link, legacyAck);
                 var modernAck = new object[] { (byte)3, capMirror, (uint)0 };
                 ackWithCaps.Invoke(link, modernAck);
+                ackWithCaps.Invoke(link, new object[] { (byte)4, localCaps, (uint)0 });
+                var extendedOnly = !(bool)shouldExtend.Invoke(link, new object[] { (byte)3 })
+                    && (bool)shouldExtend.Invoke(link, new object[] { (byte)4 });
+                forgetGuest.Invoke(link, new object[] { (byte)4 });
+                Check(extendedOnly && !(bool)shouldExtend.Invoke(link, new object[] { (byte)4 }),
+                    "only guests that acknowledge valve state get the extended mirror, until disconnect");
                 var mirrorGated = !(bool)shouldMirror.Invoke(link, new object[] { (byte)2, false })
                     && (bool)shouldMirror.Invoke(link, new object[] { (byte)3, false })
                     && !(bool)shouldMirror.Invoke(link, new object[] { (byte)3, true });

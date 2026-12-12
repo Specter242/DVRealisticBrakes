@@ -195,7 +195,7 @@ namespace RealisticBrakes.Controls
                     else
                         spot += outward * seat.LabelOut;
                     Label(holder, font, LabelFor(kind), spot, facing);
-                    PositionLabels(car, holder, kind, font, seat, outward, rotation);
+                    PositionLabels(car, holder, kind, font, seat, at, outward, rotation);
                 }
             fitted[car] = row;
         }
@@ -362,7 +362,7 @@ namespace RealisticBrakes.Controls
         private const float PositionHeight = 0.02f;
         private const float PositionBeyond = 0.03f;
 
- private static void PositionLabels(TrainCar car, Transform holder, CarLeverKind kind, TextMeshPro font, Seat seat, Vector3 outward, Quaternion facing)
+ private static void PositionLabels(TrainCar car, Transform holder, CarLeverKind kind, TextMeshPro font, Seat seat, Vector3 at, Vector3 outward, Quaternion facing)
         {
             var control = holder.Find(SourceControl);
             var spec = control != null ? control.GetComponent<Lever>() : null;
@@ -387,6 +387,9 @@ namespace RealisticBrakes.Controls
                     spot = surface + normal * LabelProud;
                     face = Quaternion.LookRotation(normal, Vector3.ProjectOnPlane(up, normal));
                 }
+                else if (!seat.SnapLabels)
+                    // As far out as the valve's name: the handle's own depth is inside the 70t Flatcar's face.
+                    spot += outward * (seat.LabelOut - Vector3.Dot(spot - at, outward));
                 Label(holder, font, names[k], spot, face, PositionHeight);
             }
         }

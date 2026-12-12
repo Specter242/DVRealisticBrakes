@@ -65,7 +65,8 @@ namespace RealisticBrakes.Sim
         private const double MirrorHeartbeatSeconds = 1.0;
 
         internal const byte SyncCapMirror = 1 << 0;
-        internal const byte LocalSyncCaps = SyncCapMirror;
+        internal const byte SyncCapValveState = 1 << 2;
+        internal const byte LocalSyncCaps = SyncCapMirror | SyncCapValveState;
 
         private uint sequence;
         private uint mirrorSequence;
@@ -100,7 +101,7 @@ namespace RealisticBrakes.Sim
         private readonly HashSet<byte> settingsCapable = new HashSet<byte>();
 
         // On the host: guests that advertised BrakeMirrorPacket support in their SettingsPacket ack.
-        private readonly HashSet<byte> mirrorCapable = new HashSet<byte>();
+        private readonly Dictionary<byte, byte> mirrorCaps = new Dictionary<byte, byte>();
         private readonly Dictionary<ushort, CarBrakeMirror> lastMirrored = new Dictionary<ushort, CarBrakeMirror>();
 
         // On the host: sequence number when JoinPacket was sent to each guest, and when host model settings last changed.
@@ -335,7 +336,10 @@ namespace RealisticBrakes.Sim
             !isHost && settingsCapable.Contains(playerId);
 
         internal bool ShouldSendMirrorTo(byte playerId, bool isHost) =>
-            !isHost && mirrorCapable.Contains(playerId);
+            !isHost && mirrorCaps.ContainsKey(playerId);
+
+        internal bool SendValveStateTo(byte playerId) =>
+            mirrorCaps.TryGetValue(playerId, out var caps) && (caps & SyncCapValveState) != 0;
 
         internal static bool ShouldAckJoin(JoinPacket packet) =>
             packet != null && !string.IsNullOrEmpty(packet.Flavor);
@@ -347,7 +351,9 @@ namespace RealisticBrakes.Sim
         {
             settingsCapable.Add(playerId);
             if ((syncCaps & SyncCapMirror) != 0)
-                mirrorCapable.Add(playerId);
+                mirrorCaps[playerId] = syncCaps;
+            else
+                mirrorCaps.Remove(playerId);
             var changed = hasSettingsChanged || settingsChangedAt != 0;
             if (changed && (!joinSentAt.TryGetValue(playerId, out var sentAt) || Newer(settingsChangedAt, sentAt)))
             {
@@ -361,7 +367,7 @@ namespace RealisticBrakes.Sim
         internal void ForgetGuest(byte player)
         {
             settingsCapable.Remove(player);
-            mirrorCapable.Remove(player);
+            mirrorCaps.Remove(player);
             hostBailOrder.ForgetHolder(player);
             joinSentAt.Remove(player);
             foreach (var key in fromGuests.Keys.Where(k => k.Sender == player).ToList())
@@ -373,7 +379,7 @@ namespace RealisticBrakes.Sim
             fromGuests.Clear();
             hostBailOrder.Clear();
             settingsCapable.Clear();
-            mirrorCapable.Clear();
+            mirrorCaps.Clear();
             lastMirrored.Clear();
             knownNetIdByCar.Clear();
             knownCarByNetId.Clear();
@@ -476,7 +482,7 @@ namespace RealisticBrakes.Sim
             hasHighestHostSeq = false;
             highestHostSeq = 0;
             settingsCapable.Clear();
-            mirrorCapable.Clear();
+            mirrorCaps.Clear();
             lastMirrored.Clear();
             lastMirrorAt = double.NegativeInfinity;
             lastMirrorHeartbeatAt = double.NegativeInfinity;
@@ -903,7 +909,7 @@ namespace RealisticBrakes.Sim
         private void BroadcastBrakeMirrors()
         {
             var server = MultiplayerAPI.Server;
-            if (server == null || mirrorCapable.Count == 0 || !Main.Active)
+            if (server == null || mirrorCaps.Count == 0 || !Main.Active)
                 return;
             var now = Clock();
             if (now - lastMirrorAt < MirrorIntervalSeconds)
@@ -945,11 +951,25 @@ namespace RealisticBrakes.Sim
 
         private void SendMirrorBatch(IServer server, List<BrakeMirrorEntry> entries)
         {
-            var packet = new BrakeMirrorPacket { Sequence = unchecked(++mirrorSequence) };
-            packet.Entries.AddRange(entries);
+            var seq = unchecked(++mirrorSequence);
+            BrakeMirrorPacket MakePacket(bool withValves)
+            {
+                var packet = new BrakeMirrorPacket { Sequence = seq, WithValves = withValves };
+                packet.Entries.AddRange(entries);
+                return packet;
+            }
+
+            // Keep the two packets separate in mixed sessions. The transport can serialize after Send returns.
+            BrakeMirrorPacket legacy = null, current = null;
             foreach (var player in server.Players)
-                if (player != null && ShouldSendMirrorTo(player.PlayerId, player.IsHost))
-                    server.SendSerializablePacketToPlayer(packet, player, reliable: false);
+            {
+                if (player == null || !ShouldSendMirrorTo(player.PlayerId, player.IsHost))
+                    continue;
+                var packet = SendValveStateTo(player.PlayerId)
+                    ? (current ??= MakePacket(true))
+                    : (legacy ??= MakePacket(false));
+                server.SendSerializablePacketToPlayer(packet, player, reliable: false);
+            }
         }
 
         internal void OnBrakeMirror(BrakeMirrorPacket packet)
@@ -1297,12 +1317,15 @@ namespace RealisticBrakes.Sim
 
  internal sealed class BrakeMirrorPacket : ISerializablePacket
     {
-        // Conservative uncompressed budget: 6 + 12 * 65 = 786 bytes, staying well below LiteNetLib's
-        // 1,024-byte initial MTU (including Multiplayer's wrapper and packet processor framing).
-        public const int MaxEntries = 12;
+        // A high count bit distinguishes negotiated valve samples from the original 12-car packets.
+        // At most 6 + 10 * (65 + 17) = 826 bytes before the wrapper and LiteNetLib framing.
+        private const int ValveFormat = 0x8000;
+        private const int LegacyMaxEntries = 12;
+        public const int MaxEntries = 10;
         private const int EntryWireBytes = 2 + 16 + 11 * 4 + 3;
-        public const int MaxUncompressedWireBytes = 6 + MaxEntries * EntryWireBytes;
+        public const int MaxUncompressedWireBytes = 6 + MaxEntries * (EntryWireBytes + 1 + 4 * 4);
 
+        public bool WithValves;
         public uint Sequence;
         public bool Valid = true;
         public readonly List<BrakeMirrorEntry> Entries = new List<BrakeMirrorEntry>();
@@ -1310,8 +1333,8 @@ namespace RealisticBrakes.Sim
         public void Serialize(BinaryWriter writer)
         {
             writer.Write(Sequence);
-            var count = Math.Min(Entries.Count, MaxEntries);
-            writer.Write((ushort)count);
+            var count = Math.Min(Entries.Count, WithValves ? MaxEntries : LegacyMaxEntries);
+            writer.Write((ushort)(WithValves ? count | ValveFormat : count));
             for (var i = 0; i < count; i++)
             {
                 var entry = Entries[i];
@@ -1332,18 +1355,60 @@ namespace RealisticBrakes.Sim
                 writer.Write(s.FrontVentFlow);
                 writer.Write(s.RearVentFlow);
                 writer.Write((byte)s.Flags);
+                if (WithValves)
+                    WriteValve(writer, s.Valve);
             }
+        }
+
+        private static void WriteValve(BinaryWriter writer, in ValveMirror valve)
+        {
+            writer.Write((byte)valve.Flags);
+            if (valve.Has(ValveMirrorFlags.American))
+            {
+                writer.Write(valve.QuickActionPa);
+                writer.Write(valve.EmergencyReservoirPa);
+                writer.Write(valve.AppliedFromPa);
+                writer.Write(valve.BledPipeMinPa);
+            }
+            else if (valve.Has(ValveMirrorFlags.Vacuum))
+            {
+                writer.Write(valve.UndersidePa);
+                writer.Write(valve.StrokeFraction);
+            }
+        }
+
+        private static ValveMirror ReadValve(BinaryReader reader)
+        {
+            var flags = (ValveMirrorFlags)reader.ReadByte();
+            if ((flags & ValveMirrorFlags.American) != 0)
+                return new ValveMirror(flags, reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+            if ((flags & ValveMirrorFlags.Vacuum) != 0)
+                return new ValveMirror(flags, undersidePa: reader.ReadSingle(), strokeFraction: reader.ReadSingle());
+            return new ValveMirror(flags);
         }
 
         public void Deserialize(BinaryReader reader)
         {
             Entries.Clear();
             Valid = false;
-            if (reader.BaseStream.CanSeek && reader.BaseStream.Length - reader.BaseStream.Position < 6)
-                return;
+            try
+            {
+                ReadBatch(reader);
+            }
+            catch (EndOfStreamException)
+            {
+                // A truncated variable-length entry invalidates the entire batch.
+                Entries.Clear();
+            }
+        }
+
+        private void ReadBatch(BinaryReader reader)
+        {
             Sequence = reader.ReadUInt32();
-            var count = reader.ReadUInt16();
-            if (count > MaxEntries)
+            var header = reader.ReadUInt16();
+            WithValves = (header & ValveFormat) != 0;
+            var count = header & ~ValveFormat;
+            if (count > (WithValves ? MaxEntries : LegacyMaxEntries))
                 return;
             if (reader.BaseStream.CanSeek && reader.BaseStream.Length - reader.BaseStream.Position < count * EntryWireBytes)
                 return;
@@ -1367,7 +1432,10 @@ namespace RealisticBrakes.Sim
                     reader.ReadSingle(),
                     reader.ReadByte(),
                     reader.ReadByte(),
-                    (CarBrakeMirrorFlags)reader.ReadByte());
+                    (CarBrakeMirrorFlags)reader.ReadByte(),
+                    WithValves ? ReadValve(reader) : default);
+                if (!state.IsValid())
+                    return;
                 Entries.Add(new BrakeMirrorEntry { NetId = netId, CarGuid = new Guid(guidBytes), State = state });
             }
             if (reader.BaseStream.CanSeek && reader.BaseStream.Position != reader.BaseStream.Length)

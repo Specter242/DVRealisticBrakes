@@ -11,6 +11,51 @@ namespace RealisticBrakes.Core.Tests
         private static readonly Guid GuidB = new Guid("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
 
         [Fact]
+        public void ValveChangesTriggerAnUpdateAndInvalidSamplesAreRejected()
+        {
+            CarBrakeMirror Sample(ValveMirror valve) => new CarBrakeMirror(5e5f, 1e5f, 5e5f, 5e5f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                CarBrakeMirrorFlags.None, valve);
+            const ValveMirrorFlags service = ValveMirrorFlags.American | ValveMirrorFlags.Applied;
+            var steady = Sample(new ValveMirror(service, 5.2e5f, 6e5f, 6e5f));
+            Assert.True(steady.IsValid());
+            Assert.False(steady.DiffersFrom(steady));
+            Assert.True(steady.DiffersFrom(Sample(new ValveMirror(service, 5.1e5f, 6e5f, 6e5f))));
+            Assert.True(steady.DiffersFrom(Sample(new ValveMirror(service | ValveMirrorFlags.Emergency, 5.2e5f, 6e5f, 6e5f))));
+            Assert.False(Sample(new ValveMirror(service, float.NaN, 6e5f)).IsValid());
+            Assert.False(Sample(new ValveMirror(service, 5e5f, float.PositiveInfinity)).IsValid());
+            Assert.False(Sample(new ValveMirror(ValveMirrorFlags.American | ValveMirrorFlags.Emergency)).IsValid());
+            Assert.False(new ValveMirror(ValveMirrorFlags.Vacuum, strokeFraction: 1.1f).IsValid(true));
+            Assert.False(new ValveMirror(ValveMirrorFlags.Vacuum, undersidePa: float.NaN).IsValid(true));
+            Assert.False(new ValveMirror(ValveMirrorFlags.Vacuum | service).IsValid(true));
+        }
+
+        [Fact]
+        public void VacuumGuestResumesWithThePistonBetweenStops()
+        {
+            var pipe = new Chamber(1, Air.Atmosphere);
+            var car = new CarBrake(15, PipeGeometry.VacuumTrainPipe(), new VacuumCylinder());
+            var host = car.VacuumCylinder!;
+            host.ChargeTo(Vacuum.FromInches(21));
+            for (var i = 0; i < 1000 && host.Travel < 0.25 * host.Spec.Stroke; i++)
+                host.Step(pipe, 0.002);
+            Assert.InRange(host.Travel / host.Spec.Stroke, 0.25, 0.99);
+            var guest = new VacuumCylinder();
+            var mirror = new CarBrakeMirror((float)pipe.Pressure, (float)host.Cylinder.Pressure, (float)host.Chamber.Pressure,
+                (float)host.Chamber.Pressure, 0, 0, 0, 0, 0, 0, 0, 0, 0, CarBrakeMirrorFlags.IsVacuum, ValveMirror.Capture(car));
+            Assert.True(mirror.IsValid());
+            guest.MirrorState(mirror);
+            Assert.Equal(host.Travel, guest.Travel, 6);
+            var localPipe = new Chamber(1, pipe.Pressure);
+            for (var i = 0; i < 500; i++)
+            {
+                guest.Step(localPipe, 0.002);
+                host.Step(pipe, 0.002);
+                Assert.InRange(Math.Abs(host.Underside.Pressure - guest.Underside.Pressure), 0, 1);
+                Assert.InRange(Math.Abs(host.ForceShare - guest.ForceShare), 0, 0.001);
+            }
+        }
+
+        [Fact]
         public void CarBrakeMirror_validates_bounds_and_finiteness()
         {
             var valid = new CarBrakeMirror(

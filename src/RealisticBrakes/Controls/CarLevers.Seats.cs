@@ -26,6 +26,11 @@ namespace RealisticBrakes.Controls
             ["NuclearFlask"] = new Seat(new Vector3(1.344f, 1.277f, -4.343f), 0.332f, 0f, 0f, 1.8f, 0.1f),
             ["HopperCovered"] = new Seat(new Vector3(1.39f, 1.085f, 0.378f), 0.397f, 0f, 0f, 1.8f, 0.069f),
             ["Caboose"] = new Seat(new Vector3(1.304f, 1.043f, -0.024f), 0.18f, 0f, 0f, 1.8f, 0.1f, 0.05f),
+
+            // TTRY and LittleNiko36's 70t Flatcar (Nexus mod 1813). Its bleed handle's ring hangs below the side sill, so a
+            // row beside it floated (Lilith, 2026-11-22): on the sill's face instead (x 1.46, y 0.75 to 1.2, measured from
+            // its mesh). Its collision is boxes 3.5 cm proud of that, so its labels don't snap to it.
+            ["NX70"] = new Seat(new Vector3(-1.45f, 0.98f, -0.55f), 0.3f, 0f, 0f, 1.8f, 0.1f, 0.015f, false),
         };
 
         /// <summary>The lever bench's seats this session, over <see cref="Seats"/>; never saved.</summary>
