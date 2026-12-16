@@ -351,12 +351,20 @@ namespace RealisticBrakes.Controls
             var notch = Mathf.RoundToInt(fromMinimum);
             var notches = Layout.Notches;
             Notch = Mathf.Clamp(invert ? notches - 1 - notch : notch, 0, notches - 1);
-            // Under an axis the value is the axis's, put on its notch (FromAxis): the notches the lever passes write none.
-            if (!Axis)
-                requestValueUpdate(control, Layout.StockValue(Notch));
-            // A hand on this handle takes the engine's zone over from whoever set it last (a value set from outside never moves it into the added notches).
-            if (Held)
-                Write(Layout.Zone(Notch, HeldPastRelease));
+            try
+            {
+                // Under an axis the value is the axis's, put on its notch (FromAxis): the notches the lever passes write none.
+                if (!Axis)
+                    requestValueUpdate(control, Layout.StockValue(Notch));
+            }
+            finally
+            {
+                // A hand on this handle takes the engine's zone over from whoever set it last (a value set from outside never
+                // moves it into the added notches). Written even when another subscriber to the value throws (#384), so the
+                // zone keeps up with the notch.
+                if (Held)
+                    Write(Layout.Zone(Notch, HeldPastRelease));
+            }
         }
 
         // This handle's added notches, as this game's hand moves them: under a hand, or its own filling stroke springing back

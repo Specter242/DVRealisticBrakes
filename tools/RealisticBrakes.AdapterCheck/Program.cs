@@ -170,9 +170,42 @@ namespace RealisticBrakes.AdapterCheck
             CheckIndependentScrollStep();
             CheckDetentSteps();
             CheckPowerNotices();
+            CheckHudStaleHandlerGuard();
 
             Console.WriteLine(failures == 0 ? "adapter checks: all passed" : $"adapter checks: {failures} failed");
             return failures == 0 ? 0 : 1;
+        }
+
+        // The game's HUD keeps a handler from a cab it no longer shows (#384): with its controls cleared, an update
+        // reaching it is skipped, not thrown, so a cab control's value event reaches the sim after it.
+        private static void CheckHudStaleHandlerGuard()
+        {
+            var harmony = new Harmony("RealisticBrakes.AdapterCheck.HudHandlers");
+            try
+            {
+                harmony.CreateClassProcessor(typeof(Patches.HudStaleHandlerGuard)).Patch();
+                var trainBrake = AccessTools.Method(typeof(DV.HUD.LocoHUDProvider), "TrainBrakeVisualUpdated");
+                var mainRes = AccessTools.Method(typeof(DV.HUD.LocoHUDProvider), "MainResMeterUpdated");
+                var patched = Harmony.GetAllPatchedMethods().Count(m => m.DeclaringType == typeof(DV.HUD.LocoHUDProvider)
+                                                                        && Harmony.GetPatchInfo(m).Owners.Contains(harmony.Id));
+                Check(patched >= 100 && trainBrake != null && mainRes != null,
+                    $"the stale HUD handler guard covers the HUD's gauge and control handlers ({patched} patched)");
+                var hud = FormatterServices.GetUninitializedObject(typeof(DV.HUD.LocoHUDProvider));
+                var quiet = true;
+                try { trainBrake.Invoke(hud, new object[] { new DV.CabControls.ValueChangedEventArgs(0f, 0.5f) }); }
+                catch (Exception) { quiet = false; }
+                try { mainRes.Invoke(hud, new object[] { 1f }); }
+                catch (Exception) { quiet = false; }
+                Check(quiet, "a brake handle's or gauge's update reaching the HUD with no controls is skipped, not thrown (#384)");
+            }
+            catch (Exception e)
+            {
+                Check(false, $"the stale HUD handler guard installs ({e.GetType().Name}: {e.Message})");
+            }
+            finally
+            {
+                harmony.UnpatchAll(harmony.Id);
+            }
         }
 
         /// <summary>Each (target, patch method) of a patch class, as Harmony's class processor resolves them.</summary>

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.8 (2026-12-16)
+
+- Fixed: after the game's HUD lost track of an engine, moving the brake
+  handles could stop reaching the brakes, the handle showing one position
+  and the brakes holding another.
+
 ## 1.6.7 (2026-12-12)
 
 - New, for makers of custom engines: a cab button can work as Angleichen. Put
