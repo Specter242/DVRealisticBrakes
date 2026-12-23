@@ -27,6 +27,10 @@ namespace RealisticBrakes.Controls
             ["HopperCovered"] = new Seat(new Vector3(1.39f, 1.085f, 0.378f), 0.397f, 0f, 0f, 1.8f, 0.069f),
             ["Caboose"] = new Seat(new Vector3(1.304f, 1.043f, -0.024f), 0.18f, 0f, 0f, 1.8f, 0.1f, 0.05f),
 
+            // Aux Tender 2.5.0 (Nexus 1431). The bleed ring hangs below the sill. Keep both levers and their
+            // labels on its narrow face (x 1.315, y 0.87 to 1.17 m), clear of the ring and the water valves.
+            ["Aux_Tender"] = new Seat(new Vector3(1.305f, 0.975f, 0f), -0.36f, 0f, 0f, 1.6f, 0.075f, 0.015f, false),
+
             // TTRY and LittleNiko36's 70t Flatcar (Nexus mod 1813). Its bleed handle's ring hangs below the side sill, so a
             // row beside it floated (Lilith, 2026-11-22): on the sill's face instead (x 1.46, y 0.75 to 1.2, measured from
             // its mesh). Its collision is boxes 3.5 cm proud of that, so its labels don't snap to it.

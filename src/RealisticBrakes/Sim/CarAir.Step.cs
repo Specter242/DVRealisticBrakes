@@ -105,7 +105,9 @@ namespace RealisticBrakes.Sim
                 supplyChanged = false;
                 return changed;
             }
+            var interlocked = engine.DynamicInterlock;
             ReadAirHandles(engine, zone);
+            changed |= interlocked != engine.DynamicInterlock;
 
             // The pump's own rate times the game's Main Reservoir Fill Time, as the stock compressor runs.
             var rate = bs.compressorProductionRate * pumpSpeedUp;
@@ -169,6 +171,7 @@ namespace RealisticBrakes.Sim
                     valve.Position = MapManualLapZone(handle, DriverValvePosition.Running, DriverValvePosition.Lap, DriverValvePosition.Apply, DriverValvePosition.Emergency);
                 }
             }
+            engine.DynamicInterlock = Main.Settings.DynamicInterlock && DynamicBraking();
             var independent = bs.independentBrakePosition;
             // The S-6's handle stands in positions, read from its own travel; a self-lapping one's through the game's curve.
             engine.Independent = !bs.hasIndependentBrake ? 0
@@ -180,16 +183,40 @@ namespace RealisticBrakes.Sim
 
  public void FollowHost(double dt)
         {
+            // The host has the pull too, and its mirror the car let go. Left standing here, it bled the car when the mirror
+            // next lapsed. (A tender copying its engine: the stock code takes the pull, as in BeforeStep.)
+            if (!CopiesItsEngine)
+                System.controlReservoirPressureReleased = false;
             var engine = Brake.Locomotive;
-            if (engine == null)
+            var vacuumEngine = Brake.VacuumEngine;
+            if (engine == null && vacuumEngine == null)
                 return;
             var zone = ReadZone();
             lastZone = zone;
             lastTrain = System.trainBrakePosition;
             lastIndependent = System.independentBrakePosition;
+            if (vacuumEngine != null)
+            {
+                ReadVacuumPositions(vacuumEngine, zone);
+                vacuumEngine.Follow(Brake.PipeSection.Pressure);
+                return;
+            }
             ReadAirHandles(engine, zone);
             engine.Follow(Brake.PipeSection.Pressure, dt);
         }
+
+        // Whether the engine is running with its dynamic brake handle off zero: the interlock works from the dynamic brake's
+        // circuit, so a dead engine's lever, or one with no dynamic brake, leaves the train brake alone.
+        private bool DynamicBraking()
+        {
+            var controls = Car != null && Car.SimController != null ? Car.SimController.controlsOverrider : null;
+            if (controls == null || controls.DynamicBrake == null || controls.DynamicBrake.Value < DynamicOn)
+                return false;
+            return controls.EngineOnReader == null || controls.EngineOnReader.IsOn;
+        }
+
+        // The dynamic brake handle's travel from which it is on.
+        private const float DynamicOn = 0.03f;
 
         // Evaluates a self-lapping handle through the game's brake curve; returns false in running, or true with the clamped service demand.
         private static bool TryReadSelfLapping(BrakeSystem bs, float handle, out float demand)
@@ -206,7 +233,7 @@ namespace RealisticBrakes.Sim
 
         // The game's manual-lap zones: running, lap, apply, emergency.
         private static T MapManualLapZone<T>(float handle, T running, T lap, T apply, T emergency) =>
-            handle > 0.9f ? emergency
+            handle > WidenedHandle.ManualLapEmergencyThreshold ? emergency
                 : handle > 0.5f ? apply
                 : handle > 0.1f ? lap
                 : running;
@@ -238,6 +265,13 @@ namespace RealisticBrakes.Sim
             {
                 engine.PumpOn = pumping;
             }
+            ReadVacuumPositions(engine, zone);
+            engine.CompressorFlow = pumping && !engine.Spec.SteamBrake ? bs.compressorProductionRate * pumpSpeedUp * Air.Bar * 1e-3 / Air.RT : 0;
+        }
+
+        private void ReadVacuumPositions(VacuumEngine engine, HandleZone zone)
+        {
+            var bs = System;
             var handle = bs.trainBrakePosition;
             if (zone == HandleZone.Fill)
                 engine.Position = VacuumValvePosition.Release;
@@ -259,7 +293,6 @@ namespace RealisticBrakes.Sim
             }
             var independent = bs.independentBrakePosition;
             engine.Independent = !bs.hasIndependentBrake ? 0 : bs.indBrakeCurve == null ? independent : bs.indBrakeCurve.Evaluate(independent);
-            engine.CompressorFlow = pumping && !engine.Spec.SteamBrake ? bs.compressorProductionRate * pumpSpeedUp * Air.Bar * 1e-3 / Air.RT : 0;
         }
 
         /// <summary>Writes the model's pressures into the stock fields after the line ran.</summary>
@@ -437,7 +470,11 @@ namespace RealisticBrakes.Sim
         /// <summary>Applies a validated host-mirrored brake state recorded at <paramref name="receivedAt"/>.</summary>
         public bool ApplyHostMirror(in CarBrakeMirror state, double receivedAt)
         {
-            if (!state.IsValid())
+            if (!state.IsValid() || state.IsVacuum != IsVacuum)
+                return false;
+            // Nor is an American valve's on a car that now has a European one, whose control reservoir it would set from the
+            // American auxiliary. The reverse can't be told from an older host's mirror, which doesn't name the valve.
+            if (state.Valve.Has(ValveMirrorFlags.American) && Brake.ControlValve == null)
                 return false;
             hostMirror = state;
             hostMirrorGeneration = BrakeSets.MirrorGeneration;
@@ -462,12 +499,12 @@ namespace RealisticBrakes.Sim
                     Brake.ControlValve.MirrorState(state);
                 else if (Brake.VacuumCylinder != null)
                     Brake.VacuumCylinder.MirrorState(state);
+                else if (Brake.Distributor != null)
+                    Brake.Distributor.Mirror(state.ControlPa, state.AuxPa, state.CylinderPa, state.PipePa);
                 else
                 {
                     valve.Cylinder.Pressure = state.CylinderPa;
                     valve.AuxiliaryReservoir.Pressure = state.AuxPa;
-                    if (Brake.Distributor != null)
-                        Brake.Distributor.ControlReservoir.Pressure = state.ControlPa;
                 }
                 if (bs != null)
                 {

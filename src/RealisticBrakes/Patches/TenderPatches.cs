@@ -11,9 +11,12 @@ namespace RealisticBrakes.Patches
     {
         private static void Postfix(TrainCar __instance)
         {
+            if (!Main.Active)
+                return;
             var system = __instance.brakeSystem;
             if (system == null || system.hasCompressor || __instance.carLivery == null || !CarTypes.IsTender(__instance.carLivery)
-                || system.brakeCylinderPressureCalculation != BrakeSystem.BrakeCylinderPressureCalculation.Regular)
+                || system.brakeCylinderPressureCalculation != BrakeSystem.BrakeCylinderPressureCalculation.Regular
+                || Core.TenderRole.AlwaysBrakesAsCar(__instance.carLivery.parentType.id))
                 return;
             system.brakeCylinderPressureCalculation = BrakeSystem.BrakeCylinderPressureCalculation.CopyFront;
             TenderRoles.Mark(system);

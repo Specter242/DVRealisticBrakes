@@ -11,6 +11,15 @@ namespace RealisticBrakes.Core.Tests
         private static readonly Guid GuidB = new Guid("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
 
         [Fact]
+        public void TheClosedCockBleedSurvivesTheMirror()
+        {
+            Assert.Equal(1, CarBrakeMirror.QuantizeVent(0.00178f));
+            Assert.Equal(0, CarBrakeMirror.QuantizeVent(0));
+            Assert.Equal(0, CarBrakeMirror.QuantizeVent(float.NaN));
+            Assert.Equal(255, CarBrakeMirror.QuantizeVent(1));
+        }
+
+        [Fact]
         public void ValveChangesTriggerAnUpdateAndInvalidSamplesAreRejected()
         {
             CarBrakeMirror Sample(ValveMirror valve) => new CarBrakeMirror(5e5f, 1e5f, 5e5f, 5e5f, 0, 0, 0, 0, 0, 0, 0, 0, 0,

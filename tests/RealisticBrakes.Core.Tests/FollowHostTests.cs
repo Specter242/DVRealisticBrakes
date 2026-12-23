@@ -130,4 +130,22 @@ public class FollowHostTests
         Assert.False(guest.HeldInRelease);
         Assert.InRange(guest.AutomaticCylinder, 0, 0.2 * Air.Bar);
     }
+
+    [Fact]
+    public void AVacuumDieselsBailIsFoundAndShrinksWithTheHostsRelease()
+    {
+        // Tracker #476: the guest's engine never stepped, so its share stayed 0 and a bail found nothing to let off.
+        var guest = new VacuumEngine(VacuumEngineSpec.Diesel());
+        guest.Follow(Vacuum.FromInches(Vacuum.Working));
+        Assert.Equal(0, guest.AutomaticShare, 2);
+        guest.Follow(Air.Atmosphere);
+        Assert.Equal(1, guest.AutomaticShare, 6);
+        Assert.True(guest.BailOff() > 0.9);
+        Assert.Equal(1, guest.BailedOff, 6);
+        guest.Follow(Vacuum.FromInches(10));
+        Assert.InRange(guest.AutomaticShare, 0.1, 0.9);
+        Assert.Equal(guest.AutomaticShare, guest.BailedOff, 6);
+        guest.Follow(Vacuum.FromInches(Vacuum.Working));
+        Assert.Equal(0, guest.BailedOff, 2);
+    }
 }

@@ -29,7 +29,7 @@ INK = "#1e1a15"
 PAPER = "#efe5cc"
 RED = "#9d3427"
 BLUE = "#2e4c80"
-EDITION = "1.6.8"
+EDITION = "1.6.9"
 COVER_LINE = "European and American Equipment"
 
 LEFT, RIGHT = 110, W - 144
@@ -283,6 +283,17 @@ CHAPTERS = [
         ("p", "The change runs down the train at about the speed of sound, so the rear brakes last. A freight car's cylinder takes 18 to 30 seconds to fill, a long train minutes to release and recharge. Cars newly coupled are empty of air: allow five minutes to charge fifteen, ten for thirty."),
         ("p", "A leak or a slow drift does not apply the brakes; a reduction does. A sudden fall, as from a parted train, is an emergency."),
         ("note", "Engines have their prototype's equipment, cars the setting's. Each kind has its own chapters."),
+    ]),
+    dict(number="1.1", title="Brakes won't release", head="The Air Brake.", blocks=[
+        ("h", "1.1. Brakes won't release."),
+        ("p", "Secure the train before you leave the cab. Set the “Why won't it move?” key in the settings and press it to find which cars are holding. The brake pressure overlay shows each car."),
+        ("h2", "If the pipe will not charge."),
+        ("p", "Cut in the leading brake valve and cut out the others. Couple the hoses and open both cocks between cars. Shut the free ends and the caboose valve. After an American emergency, allow a minute before charging begins."),
+        ("h2", "If the cylinders stay up."),
+        ("p", "Watch the last car. A long train may take several minutes to charge. A goods car in G may take another minute to release after its pipe is up. Set American retainers to EX."),
+        ("p", "On an E-T engine put both handles in Running. Release on the train brake or Lap on the independent can hold the engine brake on."),
+        ("h2", "If the cylinders are down."),
+        ("p", "Look for hand brakes marked HB. Keep the train secured until the air brake has been tested and you are ready to move."),
     ]),
     dict(number="2", title="European Equipment", head="European Equipment.", tab="EUROPEAN", group=True, blocks=[]),
     dict(number="2.1", title="Diesels: the self-lapping brake valve", head="European Equipment. The Diesels.", blocks=[

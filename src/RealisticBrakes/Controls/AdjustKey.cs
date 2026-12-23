@@ -26,6 +26,8 @@ namespace RealisticBrakes.Controls
                 if (!held)
                     return;
                 holders[car] = set = new HashSet<byte>();
+                car.OnDestroyCar -= Forget;
+                car.OnDestroyCar += Forget;
             }
             if (held)
                 set.Add(player);
@@ -95,7 +97,7 @@ namespace RealisticBrakes.Controls
                 heldOn = car;
                 SetHold(car, TrainBrakeHandle.LocalHand, true);
                 Net.Report(new NetAction(car, NetActionKind.Adjust, 0, 1));
-                Notice.Show("Angleichen: the brake pipe rises to at most 5.5 bar while you hold it");
+                Notice.Show($"Angleichen: the brake pipe rises to at most {Core.PressureText.Of(5.5 * Core.Air.Bar)} while you hold it");
             }
             else if (!down && heldOn != null)
                 LetGo();

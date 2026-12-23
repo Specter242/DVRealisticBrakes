@@ -35,11 +35,11 @@ namespace RealisticBrakes.Controls
         private static Material redMaterial;
         private static Material blueMaterial;
 
-        /// <summary>Fits <paramref name="car"/>'s cab, under <paramref name="cab"/>, if its train brake is a manual-lap valve.</summary>
+        /// <summary>Fits <paramref name="car"/>'s cab, under <paramref name="cab"/>, if its train brake is a manual-lap valve, as the No. 394 is on every engine.</summary>
         public static void Fit(Component cab, TrainCar car)
         {
             var system = car != null ? car.brakeSystem : null;
-            if (system == null || system.selfLappingController || !system.hasTrainBrake || !system.hasCompressor)
+            if (system == null || (system.selfLappingController && !Sim.CarAir.IsRussianEngine(car)) || !system.hasTrainBrake || !system.hasCompressor)
                 return;
             var mainReservoir = Gauge<IndicatorMainResReader>(cab);
             if (mainReservoir == null || mainReservoir.transform.parent == null || cab.GetComponentInChildren<EqualizingHand>(true) != null)

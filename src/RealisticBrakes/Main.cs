@@ -33,6 +33,7 @@ namespace RealisticBrakes
             modEntry.Logger.Log($"Realistic Brakes {modEntry.Info.Version}, {Build}");
             Settings = UnityModManager.ModSettings.Load<Settings>(modEntry);
             Settings.AcceptLoaded();
+            modEntry.Logger.Log($"Local brake equipment: {Settings.Equipment}, Every engine uses this equipment: {Settings.EveryEngineUsesSetting}");
             modEntry.OnGUI = _ =>
             {
                 if (FailedPatches.Count > 0)
@@ -123,6 +124,9 @@ namespace RealisticBrakes
             host.AddComponent<Notice>();
             host.AddComponent<Sim.HandBrakeHold>();
             host.AddComponent<Controls.ChargeNotice>();
+            host.AddComponent<Controls.HeldNotice>();
+            host.AddComponent<Controls.BrakeTestKey>();
+            host.AddComponent<Sim.HoseBursts>();
             host.AddComponent<Controls.AdjustKey>();
             modEntry.Logger.Log("Realistic Brakes: the model runs every brake set.");
             return true;

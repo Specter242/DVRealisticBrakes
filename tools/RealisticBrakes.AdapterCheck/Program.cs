@@ -100,6 +100,7 @@ namespace RealisticBrakes.AdapterCheck
                   && float.IsNaN((float)apiVacuum.Invoke(null, new object[] { null, "BrakeCylinder" })),
                 "the private build's public API adds VacuumInches(TrainCar, string) and returns NaN for no car");
             CheckBailGuard();
+            CheckThrottleHold();
             var chapters = AccessTools.Field(typeof(ChapterSelector), "allChapters");
             Check(chapters != null && chapters.FieldType == typeof(List<ChapterSelector.PageBookChapter>),
                 "a booklet's chapter selector keeps its chapters in a list, which the brake booklet sets to its thumb tabs");
@@ -169,6 +170,7 @@ namespace RealisticBrakes.AdapterCheck
 
             CheckIndependentScrollStep();
             CheckDetentSteps();
+            CheckManualRelease();
             CheckPowerNotices();
             CheckHudStaleHandlerGuard();
 
@@ -255,7 +257,9 @@ namespace RealisticBrakes.AdapterCheck
             var loco = new RealisticBrakes.Core.CarBrake(20, geometry, locomotive: engine);
             engine.DriverValve.EqualizingReservoir.Pressure = 5.6e5;
             engine.DriverValve.RestoreOvercharge(0.25e5);
+            engine.DriverValve.RestoreLetDown(12.5, true, true);
             engine.BailedOff = 1.2e5;
+            engine.InterlockBailed = 0.7e5;
 
             var carJson = Newtonsoft.Json.Linq.JObject.Parse(Sim.SavedAir.Write(car).ToString());
             var locoJson = Newtonsoft.Json.Linq.JObject.Parse(Sim.SavedAir.Write(loco).ToString());
@@ -268,8 +272,32 @@ namespace RealisticBrakes.AdapterCheck
             Check(d.Mode == RealisticBrakes.Core.BrakingMode.Passenger && d.Load == RealisticBrakes.Core.LoadSetting.Empty && d.Applied && d.ReleaseValveOpen
                   && Math.Abs(d.DeepestReduction - 0.4e5) < 1 && Math.Abs(d.QuickServiceChamber.Pressure - 4.2e5) < 1
                   && Math.Abs(engine2.DriverValve.EqualizingReservoir.Pressure - 5.6e5) < 1 && Math.Abs(engine2.DriverValve.OverchargeLeft - 0.25e5) < 1
-                  && Math.Abs(engine2.BailedOff - 1.2e5) < 1,
-                "a car's levers, latch, quick-service chamber, and an engine's equalizing reservoir, overcharge, and bail-off survive a save and load");
+                  && Math.Abs(engine2.DriverValve.ReleaseHeldFor - 12.5) < 1e-3 && engine2.DriverValve.Surging
+                  && engine2.DriverValve.WasApplying
+                  && Math.Abs(engine2.BailedOff - 1.2e5) < 1 && Math.Abs(engine2.InterlockBailed - 0.7e5) < 1,
+                "a car's levers, latch, quick-service chamber, and an engine's equalizing reservoir, overcharge with its let-down, and bail-off survive a save and load");
+
+            // The No. 483's middle load stage, which no other valve has: a car changed to European equipment reads it as loaded.
+            RealisticBrakes.Core.UicDistributor Russian() => new RealisticBrakes.Core.UicDistributor(RealisticBrakes.Core.UicDistributorSpec.Russian483(5e5));
+            var russian = new RealisticBrakes.Core.CarBrake(15, geometry, Russian());
+            russian.Distributor.Load = RealisticBrakes.Core.LoadSetting.Medium;
+            russian.Distributor.Mode = RealisticBrakes.Core.BrakingMode.Passenger;
+            var russianJson = Newtonsoft.Json.Linq.JObject.Parse(Sim.SavedAir.Write(russian).ToString());
+            var russian2 = new RealisticBrakes.Core.CarBrake(15, geometry, Russian());
+            var changed = new RealisticBrakes.Core.CarBrake(15, geometry, new RealisticBrakes.Core.UicDistributor());
+            Sim.SavedAir.Read(russianJson, russian2);
+            Sim.SavedAir.Read(russianJson, changed);
+            // carJson's car was saved in P on European equipment.
+            var plain = new RealisticBrakes.Core.CarBrake(15, geometry, Russian());
+            plain.Distributor.Mode = RealisticBrakes.Core.BrakingMode.Goods;
+            changed.Distributor.Mode = RealisticBrakes.Core.BrakingMode.Goods;
+            Sim.SavedAir.Read(carJson, plain);
+            Sim.SavedAir.Read(russianJson, changed);
+            Check(russian2.Distributor.Mode == RealisticBrakes.Core.BrakingMode.Passenger && plain.Distributor.Mode == RealisticBrakes.Core.BrakingMode.Goods
+                  && changed.Distributor.Mode == RealisticBrakes.Core.BrakingMode.Goods,
+                "a No. 483's mountain setting survives a save and load, and a European P doesn't become it, nor it a P");
+            Check(russian2.Distributor.Load == RealisticBrakes.Core.LoadSetting.Medium && changed.Distributor.Load == RealisticBrakes.Core.LoadSetting.Loaded,
+                "a No. 483's middle load stage survives a save and load, and reads as loaded on a European car");
 
             var american = new RealisticBrakes.Core.CarBrake(15, geometry, new RealisticBrakes.Core.AarControlValve
             {
@@ -358,6 +386,9 @@ namespace RealisticBrakes.AdapterCheck
             Check(!settings.ShowOverlay && !settings.ManualEmptyLoaded && settings.ShowValveText
                   && !manual.GetCustomAttributes(true).Any(a => a.GetType().Name == "DrawAttribute"),
                 "a new install starts with the pressure overlay off, the brake controls' text on, and the empty/loaded lever automatic, its by-hand switch not in the menu");
+            Check(!settings.H6ReleaseSpring && typeof(Settings).GetField(nameof(Settings.H6ReleaseSpring))
+                    .IsDefined(typeof(UnityModManagerNet.DrawAttribute), false),
+                "H-6 release latches by default and offers spring return in the cab settings");
             var every = typeof(Settings).GetField(nameof(Settings.EveryEngineUsesSetting)).GetCustomAttributes(true).OfType<UnityModManagerNet.DrawAttribute>().SingleOrDefault();
             Check(!settings.EveryEngineUsesSetting && every != null,
                 "each engine starts on its own prototype's brake equipment, the override in the menu and off");
@@ -443,6 +474,7 @@ namespace RealisticBrakes.AdapterCheck
         private static void CheckMultiplayer()
         {
             CheckAdjustKeyCleanup();
+            CheckPipeBreaks();
             CheckMultiplayerSettings();
             CheckMultiplayerPackets();
         }
@@ -498,6 +530,21 @@ namespace RealisticBrakes.AdapterCheck
             }
         }
 
+        // "Why won't it move?" (#478): how the pipe stands between two coupled ends, from the game's hoses and cocks.
+        private static void CheckPipeBreaks()
+        {
+            var near = new HoseAndCock(null, true) { cockOpen = true };
+            var far = new HoseAndCock(null, true) { cockOpen = true };
+            var apart = Controls.HeldNotice.Between(near, far);
+            near.connectedTo = far;
+            far.connectedTo = near;
+            var joined = Controls.HeldNotice.Between(near, far);
+            far.cockOpen = false;
+            var shut = Controls.HeldNotice.Between(near, far);
+            Check(apart == Core.PipeBreak.HoseOff && joined == Core.PipeBreak.None && shut == Core.PipeBreak.CockShut,
+                "The held-train check reads a hose left off and a shut cock between coupled cars");
+        }
+
         private sealed class FakeNetLink : Sim.INetLink
         {
             public bool IsGuest { get; set; }
@@ -532,6 +579,10 @@ namespace RealisticBrakes.AdapterCheck
                     FreightMode = Core.BrakingMode.Passenger,
                     ManualEmptyLoaded = true,
                     WidenTrainBrakeHandles = false,
+                    H6ReleaseSpring = true,
+                    ShoeFriction = true,
+                    DynamicInterlock = false,
+                    CarFaults = true,
                     LoadBraking = LoadBraking.EmptyLoad,
                     DirectAdmission = false,
                     EveryEngineUsesSetting = true,
@@ -544,7 +595,17 @@ namespace RealisticBrakes.AdapterCheck
                 var mutated = model;
                 mutated.EveryEngineUsesSetting = !mutated.EveryEngineUsesSetting;
                 var detectsDiff = !model.SameAs(mutated);
-                Check(differedBefore && matchedAfter && detectsDiff,
+                var springOff = model;
+                springOff.H6ReleaseSpring = false;
+                var shoesOff = model;
+                shoesOff.ShoeFriction = false;
+                var interlockOn = model;
+                interlockOn.DynamicInterlock = true;
+                var faultsOff = model;
+                faultsOff.CarFaults = false;
+                Check(differedBefore && matchedAfter && detectsDiff && target.H6ReleaseSpring && !model.SameAs(springOff)
+                      && target.ShoeFriction && !model.SameAs(shoesOff) && !target.DynamicInterlock && !model.SameAs(interlockOn)
+                      && target.CarFaults && !model.SameAs(faultsOff),
                     "Net.ModelSettings round-trips all host-owned model fields and detects differences");
 
                 Check(RealisticBrakes.Main.BuildFlavor == "public", "public release reports build flavor 'public'");
@@ -682,6 +743,14 @@ namespace RealisticBrakes.AdapterCheck
                 var kLev2 = keyMethod.Invoke(null, new[] { MakeAction(5, Sim.NetActionKind.Lever, 1, 1, 3, 2) });
                 Check(!Equals(kAdj1, kAdj2) && !Equals(kBleed1, kBleed2) && Equals(kLev1, kLev2),
                     "MultiplayerLink.Key keys BleedHold and Adjust per holder and Lever per control");
+
+                foreach (var type in new[] { actionType, joinType, settingsType })
+                {
+                    var truncated = Activator.CreateInstance(type);
+                    using (var reader = new BinaryReader(new MemoryStream(new byte[] { 0, 1 })))
+                        type.GetMethod("Deserialize").Invoke(truncated, new object[] { reader });
+                    Check((bool)type.GetProperty("Malformed").GetValue(truncated), type.Name + " rejects a truncated header");
+                }
 
                 // ActionPacket round-trip.
                 var actionIn = MakeAction(42, Sim.NetActionKind.Adjust, 1, 1, 7, 12345);
@@ -835,6 +904,48 @@ namespace RealisticBrakes.AdapterCheck
                       && (uint)settingsType.GetField("Sequence").GetValue(settingsTrunc) == 88
                       && settingsTruncModel.SameAs(model),
                     "SettingsPacket round-trips full and flavor-omitted streams cleanly");
+
+                // Older streams above have no H-6 option. New hosts append it after all existing fields.
+                var sprung = model;
+                sprung.H6ReleaseSpring = true;
+                sprung.ShoeFriction = true;
+                sprung.DynamicInterlock = true;
+                sprung.CarFaults = true;
+                joinType.GetField("Settings").SetValue(joinIn, sprung);
+                settingsType.GetField("Settings").SetValue(settingsIn, sprung);
+                var sprungJoin = RoundTripPacket(joinType, joinIn, out var joinEnd);
+                var sprungUpdate = RoundTripPacket(settingsType, settingsIn, out var updateEnd);
+                Check(joinEnd && updateEnd && !legacy2Settings.H6ReleaseSpring && !settingsTruncModel.H6ReleaseSpring
+                      && ((Sim.Net.ModelSettings)joinType.GetField("Settings").GetValue(sprungJoin)).H6ReleaseSpring
+                      && ((Sim.Net.ModelSettings)settingsType.GetField("Settings").GetValue(sprungUpdate)).H6ReleaseSpring
+                      && !legacy2Settings.ShoeFriction && !settingsTruncModel.ShoeFriction
+                      && ((Sim.Net.ModelSettings)joinType.GetField("Settings").GetValue(sprungJoin)).ShoeFriction
+                      && ((Sim.Net.ModelSettings)settingsType.GetField("Settings").GetValue(sprungUpdate)).ShoeFriction
+                      && !legacy2Settings.DynamicInterlock && !settingsTruncModel.DynamicInterlock
+                      && ((Sim.Net.ModelSettings)joinType.GetField("Settings").GetValue(sprungJoin)).DynamicInterlock
+                      && ((Sim.Net.ModelSettings)settingsType.GetField("Settings").GetValue(sprungUpdate)).DynamicInterlock
+                      && !legacy2Settings.CarFaults && !settingsTruncModel.CarFaults
+                      && ((Sim.Net.ModelSettings)joinType.GetField("Settings").GetValue(sprungJoin)).CarFaults
+                      && ((Sim.Net.ModelSettings)settingsType.GetField("Settings").GetValue(sprungUpdate)).CarFaults,
+                    "H-6 release spring, shoe friction, the dynamic interlock, and car faults follow the host on join and update and default off for older hosts");
+
+                // A stream that ends before the last options, as a host without them sends it: the ones it has are read as sent.
+                sprung.ShoeFriction = false;
+                sprung.CarFaults = false;
+                settingsType.GetField("Settings").SetValue(settingsIn, sprung);
+                byte[] whole;
+                using (var ms = new MemoryStream())
+                using (var writer = new BinaryWriter(ms))
+                {
+                    settingsType.GetMethod("Serialize").Invoke(settingsIn, new object[] { writer });
+                    writer.Flush();
+                    whole = ms.ToArray();
+                }
+                var shorter = (Sim.Net.ModelSettings)settingsType.GetField("Settings").GetValue(DeserializePacket(settingsType, whole.Take(whole.Length - 2).ToArray()));
+                var defaults = new Settings();
+                Check(shorter.H6ReleaseSpring && shorter.DynamicInterlock && !shorter.ShoeFriction && !shorter.CarFaults
+                      && !defaults.ShoeFriction && !defaults.CarFaults && !defaults.HoseBursts && defaults.DynamicInterlock,
+                    "a host without the newest options leaves them off and the older ones as it sent them; shoe friction, car faults, and hose bursts are off by default");
 
                 // Russian equipment's charging pressure, after the flavor in both packets.
                 var russianModel = model;
@@ -1370,6 +1481,23 @@ namespace RealisticBrakes.AdapterCheck
                 // Car 55 resolves initially WITHOUT brakeSystem: FlushPendingStates / OnCarReady MUST retain queued state!
                 var onClientAction = linkType.GetMethod("OnClientAction", priv);
                 var flushPending = linkType.GetMethod("FlushPendingStates", priv);
+                var pollClock = 0.0;
+                var attempts = 0;
+                linkType.GetProperty("Clock", priv).SetValue(link, new Func<double>(() => pollClock));
+                linkType.GetProperty("ResolveCar", priv).SetValue(link, new Func<ushort, (bool, TrainCar)>(id =>
+                {
+                    if (id == 55)
+                        attempts++;
+                    return carsById.TryGetValue(id, out var found) ? (true, found) : (false, null);
+                }));
+                onClientAction.Invoke(link, new[] { makeAction(55, Sim.NetActionKind.CabooseValve, 0, 1, 0, 11) });
+                attempts = 0;
+                link.Tick();
+                link.Tick();
+                pollClock = 31;
+                link.Tick();
+                Check(attempts == 1, "Late car polling is throttled and stops after thirty seconds");
+
                 var lateCarNoBs = MakeFakeCar(guidA.ToString(), withBrakeSystem: false);
                 carsById[55] = lateCarNoBs;
                 idsByCar[lateCarNoBs] = 55;
@@ -1377,11 +1505,11 @@ namespace RealisticBrakes.AdapterCheck
                 flushPending.Invoke(link, null);
                 var retainedWithoutBrakeSystem = Controls.CabooseValve.NotchOf(lateCarNoBs) == 0;
 
-                // Attach brakeSystem, then live seq 11 (notch 2) applies BEFORE pending flush: flush MUST NOT overwrite 2 back to 1!
+                // Attach brakeSystem, then live seq 12 (notch 2) applies BEFORE pending flush: flush MUST NOT overwrite 2 back to 1!
                 var lateBs = (DV.Simulation.Brake.BrakeSystem)FormatterServices.GetUninitializedObject(typeof(DV.Simulation.Brake.BrakeSystem));
                 AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(lateBs, new IntPtr(1));
                 lateCarNoBs.brakeSystem = lateBs;
-                onClientAction.Invoke(link, new[] { makeAction(55, Sim.NetActionKind.CabooseValve, 0, 2, 0, 11) });
+                onClientAction.Invoke(link, new[] { makeAction(55, Sim.NetActionKind.CabooseValve, 0, 2, 0, 12) });
                 var liveAppliedBeforeFlush = Controls.CabooseValve.NotchOf(lateCarNoBs) == 2;
                 flushPending.Invoke(link, null);
                 link.OnCarReady(lateCarNoBs);
@@ -1459,6 +1587,21 @@ namespace RealisticBrakes.AdapterCheck
                 var hostAcceptedGoodActionGuid = (bool)tryHandleAction.Invoke(link, goodHostActionArgs)
                     && Controls.CabooseValve.NotchOf(hostWrongGuidCar) == 2;
                 Controls.CabooseValve.Forget(hostWrongGuidCar);
+
+                // A guest's action no hand could make is neither done nor passed on (tracker #476).
+                var oddCar = MakeFakeCar(guidA.ToString());
+                carsById[62] = oddCar;
+                idsByCar[oddCar] = 62;
+                bool HostTakes(Sim.NetActionKind kind, byte sub, byte value, uint seq) =>
+                    (bool)tryHandleAction.Invoke(link, new object[] { MakeActionWithGuid(62, kind, sub, value, 2, seq, guidA), (byte)2, null });
+                Check(!HostTakes(Sim.NetActionKind.Lever, 99, 1, 30) && !HostTakes(Sim.NetActionKind.Lever, (byte)Controls.CarLeverKind.IsolatingCock, 2, 31)
+                      && !HostTakes(Sim.NetActionKind.CabooseValve, 0, Controls.CabooseValve.Notches, 32) && !HostTakes(Sim.NetActionKind.HandleZone, 0, 9, 33)
+                      && !HostTakes(Sim.NetActionKind.BleedHold, 0, 2, 34) && !HostTakes((Sim.NetActionKind)77, 0, 0, 35)
+                      && Controls.CabooseValve.NotchOf(oddCar) == 0
+                      && HostTakes(Sim.NetActionKind.Lever, (byte)Controls.CarLeverKind.Retainer, 3, 30)
+                      && HostTakes(Sim.NetActionKind.CabooseValve, 0, Controls.CabooseValve.Notches - 1, 32),
+                    "the host refuses a guest's unknown lever, notch, valve or action, and still takes the ones a hand can make");
+                Controls.CabooseValve.Forget(oddCar);
 
                 // H5: Late join snapshot after timeout clears a queued unresolved BleedHold so flushing afterward cannot resurrect it!
                 var lateClearLink = (Sim.INetLink)Activator.CreateInstance(linkType);
@@ -1810,6 +1953,39 @@ namespace RealisticBrakes.AdapterCheck
                             ok &= to == Math.Max(0, Math.Min(layout.Notches - 1, notch + sign * Math.Sign(direction)));
                         }
                 Check(ok, $"a train brake handle made at {perStep} a scroll step moves one notch a step, its sign kept");
+            }
+        }
+
+        // A saved release and a departing remote driver's release follow the same spring as the local cab.
+        private static void CheckManualRelease()
+        {
+            var settings = AccessTools.Property(typeof(RealisticBrakes.Main), nameof(RealisticBrakes.Main.Settings));
+            var previous = settings.GetValue(null);
+            var car = MakeFakeCar(103);
+            var system = (BrakeSystem)FormatterServices.GetUninitializedObject(typeof(BrakeSystem));
+            AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(system, new IntPtr(103));
+            car.brakeSystem = system;
+            try
+            {
+                foreach (var spring in new[] { false, true })
+                foreach (var equipment in new[] { Equipment.American, Equipment.European, Equipment.Russian, Equipment.Vacuum })
+                {
+                    settings.SetValue(null, new Settings { Equipment = equipment, EveryEngineUsesSetting = true, H6ReleaseSpring = spring });
+                    var sprung = spring && equipment == Equipment.American;
+                    Controls.TrainBrakeHandle.SetRemoteZone(car, Core.HandleZone.Fill, 3);
+                    var released = Controls.TrainBrakeHandle.ReleaseHands(3);
+                    Check(Controls.TrainBrakeHandle.Stays(Core.HandleZone.Fill, car) == !sprung
+                          && Controls.TrainBrakeHandle.Stays(Core.HandleZone.Holding, car)
+                          && Controls.TrainBrakeHandle.Stays(Core.HandleZone.Emergency, car)
+                          && released.Contains(car) == sprung
+                          && Controls.TrainBrakeHandle.ZoneOf(system) == (sprung ? Core.HandleZone.Travel : Core.HandleZone.Fill),
+                        $"{equipment} manual release is {(sprung ? "sprung" : "latched")} on save and disconnect");
+                }
+            }
+            finally
+            {
+                Controls.TrainBrakeHandle.Forget(system);
+                settings.SetValue(null, previous);
             }
         }
 

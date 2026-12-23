@@ -197,7 +197,7 @@ namespace RealisticBrakes.Core
                 return 0;
             if (flow >= 1f)
                 return 255;
-            return (byte)Math.Round(flow * 255f);
+            return (byte)Math.Max(1, Math.Round(flow * 255f));
         }
 
         public static float UnquantizeVent(byte value) => value / 255f;

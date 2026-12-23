@@ -18,6 +18,9 @@ namespace RealisticBrakes.Core
     {
         Loaded,
         Empty,
+
+        /// <summary>The Russian No. 483's middle load stage; no other valve has one.</summary>
+        Medium,
     }
 
     /// <summary>
@@ -55,6 +58,9 @@ namespace RealisticBrakes.Core
         /// UIC 540's sensitivity and insensitivity as above).
         /// </summary>
         public double ControlFollowSeconds { get; set; } = 15;
+
+        /// <summary>The same for a pipe under the control reservoir, which empties back into it: longer, a slower fall applies the car; NaN for no other.</summary>
+        public double ControlEmptySeconds { get; set; } = double.NaN;
 
  public double ControlReservoirLimit { get; set; } = 5.4 * Air.Bar;
 
@@ -101,6 +107,98 @@ namespace RealisticBrakes.Core
 
         /// <summary>The share of loaded cylinder pressure the empty setting gives (inferred: about 1.6 of 3.8 bar).</summary>
         public double EmptyRatio { get; set; } = 0.42;
+
+ public double EmptyTakeUp { get; set; } = BrakeRigging.StockTakeUp;
+
+        /// <summary>
+        /// The empty setting's cylinder pressure, gauge Pa, for <paramref name="loaded"/> on the loaded one:
+        /// <see cref="EmptyRatio"/> of full service at full service, and under it in step with the loaded car's force.
+        /// Scaled whole, a light application stayed under the take-up and an empty car didn't brake (tracker #473).
+        /// </summary>
+        public double EmptyTarget(double loaded) => Proportioned(loaded, EmptyRatio * MaximumCylinder);
+
+        /// <summary>The middle load stage's cylinder pressure at full service, gauge Pa (the No. 483); NaN on a valve without one.</summary>
+        public double MediumCylinder { get; set; } = double.NaN;
+
+        /// <summary>Whether the valve has a middle load stage.</summary>
+        public bool HasMedium => !double.IsNaN(MediumCylinder);
+
+        /// <summary>The middle stage's cylinder pressure, gauge Pa, for <paramref name="loaded"/> on the loaded one, proportioned as the empty one's is.</summary>
+        public double MediumTarget(double loaded) => HasMedium ? Proportioned(loaded, MediumCylinder) : loaded;
+
+        private double Proportioned(double loaded, double full)
+        {
+            var takeUp = Math.Min(EmptyTakeUp, full);
+            return loaded <= takeUp ? loaded : takeUp + (loaded - takeUp) * (full - takeUp) / (MaximumCylinder - takeUp);
+        }
+
+        /// <summary>
+        /// How far the pipe must rise from its lowest for the valve to let the whole application go, Pa (direct release, the
+        /// Russian valves'); NaN on a valve that releases in steps with the pipe, as a UIC distributor must.
+        /// </summary>
+        public double DirectReleaseRise { get; set; } = double.NaN;
+
+        /// <summary>Whether a valve with direct release has it with the lever in Goods only: the No. 483's plain setting, its other the mountain one.</summary>
+        public bool GraduatedInPassenger { get; set; }
+
+        /// <summary>Whether the valve releases an application whole with the lever at <paramref name="mode"/>.</summary>
+        public bool ReleasesWhole(BrakingMode mode) => !double.IsNaN(DirectReleaseRise) && !(GraduatedInPassenger && mode == BrakingMode.Passenger);
+
+        /// <summary>How fast the pipe must fall for the valve's emergency accelerator to open it to the air, Pa/s (the No. 292); NaN without one.</summary>
+        public double AcceleratorRate { get; set; } = double.NaN;
+
+        /// <summary>The emergency accelerator's port.</summary>
+        public Orifice Accelerator { get; set; } = new Orifice(20.0);
+
+        /// <summary>The Russian No. 483's middle and loaded stages, gauge Pa: the middle of KirVeliky's 2.7 to 3.2 and 3.9 to 4.4 bar.</summary>
+        public const double Russian483Medium = 2.95 * Air.Bar, Russian483Loaded = 4.15 * Air.Bar;
+
+ public static UicDistributorSpec Russian483(double charging) => new UicDistributorSpec
+        {
+            ControlReservoirVolume = 0.006,
+            AuxiliaryReservoirVolume = 0.078,
+            CylinderVolume = 0.020,
+            ControlReservoirLimit = charging,
+            // Applies once a service reduction has taken 0.3 to 0.4 bar out of the pipe.
+            ApplyThreshold = 0.3 * Air.Bar,
+            // Not for 0.3 bar in a minute, but in the No. 394's slow service (VA), 0.5 bar in 15 to 20 s, to a long train's end.
+            ControlEmptySeconds = 45,
+            MaximumCylinder = Russian483Loaded,
+            MediumCylinder = Russian483Medium,
+            EmptyRatio = 1.6 / 4.15,
+            DirectReleaseRise = 0.17 * Air.Bar,
+            GraduatedInPassenger = true,
+            ApplyGoods = new Orifice(2.5),
+            ApplyPassenger = new Orifice(2.5),
+            ReleaseGoods = new Orifice(3.2),
+            ReleasePassenger = new Orifice(2.35),
+            AuxiliaryFastCharging = new Orifice(2.0),
+        };
+
+        /// <summary>
+        /// The Russian No. 292 passenger distributor (tracker #57), to
+        /// KirVeliky's bench figures: direct release, and an accelerator that
+        /// opens the pipe to the air in an emergency. The lever's Passenger
+        /// is its short-train setting (К), Goods its long-train one (Д).
+        /// </summary>
+        public static UicDistributorSpec Russian292(double charging) => new UicDistributorSpec
+        {
+            AuxiliaryReservoirVolume = 0.075,
+            CylinderVolume = 0.020,
+            ControlReservoirLimit = charging,
+            // Applies once a service reduction has taken 0.2 to 0.3 bar out of the pipe.
+            ApplyThreshold = 0.2 * Air.Bar,
+            ControlEmptySeconds = 25,
+            MaximumCylinder = 4.0 * Air.Bar,
+            DirectReleaseRise = 0.17 * Air.Bar,
+            AcceleratorRate = 0.8 * Air.Bar,
+            FirstStage = new Orifice(5.0),
+            ApplyGoods = new Orifice(2.6),
+            ApplyPassenger = new Orifice(4.2),
+            ReleaseGoods = new Orifice(3.1),
+            ReleasePassenger = new Orifice(4.4),
+            AuxiliaryFastCharging = new Orifice(2.0),
+        };
 
         /// <summary>The first stage's port from the auxiliary reservoir to the cylinder.</summary>
         public Orifice FirstStage { get; set; } = new Orifice(4.0);
@@ -171,6 +269,7 @@ namespace RealisticBrakes.Core
 
         private readonly UicDistributorSpec spec;
         private readonly Restriction controlCharging;
+        private readonly Restriction controlEmptying;
 
         // The deepest reduction of this application, Pa.
         private double deepestReduction;
@@ -183,6 +282,8 @@ namespace RealisticBrakes.Core
             Cylinder = new Chamber(this.spec.CylinderVolume);
             QuickServiceChamber = new Chamber(this.spec.QuickServiceVolume);
             controlCharging = Restriction.WithTimeConstant(this.spec.ControlReservoirVolume, this.spec.ControlFollowSeconds);
+            controlEmptying = double.IsNaN(this.spec.ControlEmptySeconds) ? controlCharging
+                : Restriction.WithTimeConstant(this.spec.ControlReservoirVolume, this.spec.ControlEmptySeconds);
         }
 
         public UicDistributorSpec Spec => spec;
@@ -277,6 +378,8 @@ namespace RealisticBrakes.Core
             AuxiliaryReservoir.Pressure = pressure;
             Cylinder.Pressure = Air.Atmosphere;
             QuickServiceChamber.Pressure = Air.Atmosphere;
+            followed = settled = double.NaN;
+            Accelerating = false;
             Applied = false;
             TargetCylinder = 0;
         }
@@ -290,6 +393,8 @@ namespace RealisticBrakes.Core
         /// </summary>
         public void Restore(double control, double auxiliary, double cylinder, double pipe)
         {
+            followed = settled = double.NaN;
+            Accelerating = false;
             ControlReservoir.Pressure = control;
             AuxiliaryReservoir.Pressure = auxiliary;
             Cylinder.Pressure = Math.Max(Air.Atmosphere, cylinder);
@@ -297,6 +402,27 @@ namespace RealisticBrakes.Core
             Applied = control - pipe > spec.ApplyThreshold;
             deepestReduction = Applied ? control - pipe : 0;
             TargetCylinder = 0;
+        }
+
+        /// <summary>
+        /// The chambers as a multiplayer host has them, Pa absolute. The
+        /// latch follows them, and the accelerator starts afresh: stale, they
+        /// opened it, or let the car go, once a guest's own game ran the brake
+        /// again (a review, 2026-12-22).
+        /// </summary>
+        public void Mirror(double control, double auxiliary, double cylinder, double pipe)
+        {
+            followed = settled = double.NaN;
+            Accelerating = false;
+            ControlReservoir.Pressure = control;
+            AuxiliaryReservoir.Pressure = auxiliary;
+            Cylinder.Pressure = cylinder;
+            var reduction = control - pipe;
+            if (reduction > spec.ApplyThreshold)
+                Applied = true;
+            else if (reduction < ReleaseThreshold)
+                Applied = false;
+            deepestReduction = Applied ? Math.Max(deepestReduction, reduction) : 0;
         }
 
         // The release valve, opened by a pull: it vents the control reservoir until the distributor lets go, then closes by itself.
@@ -309,7 +435,14 @@ namespace RealisticBrakes.Core
         /// standing off air releases and stays released; its auxiliary
         /// reservoir keeps its air.
         /// </summary>
-        public void PullRelease() => releaseValveOpen = true;
+        public void PullRelease()
+        {
+            releaseValveOpen = true;
+            Pulls++;
+        }
+
+        /// <inheritdoc/>
+        public int Pulls { get; private set; }
 
         /// <summary>Whether the release valve stands open from a pull, until the distributor lets go; on a cut-out car, once pulled, until it's cut in.</summary>
         public bool ReleaseValveOpen => releaseValveOpen || (isolated && isolatedReleased);
@@ -325,6 +458,15 @@ namespace RealisticBrakes.Core
         /// <summary>The release valve held open (a long pull): the auxiliary reservoir drains too, taking the car off air.</summary>
         public bool ReleaseHeld { get; set; }
 
+        /// <summary>Whether the distributor sticks applied (<see cref="CarFaults"/>): the pipe at its running pressure doesn't free it, a filling stroke or its release valve does.</summary>
+        public bool Sticks { get; set; }
+
+        /// <summary>How far under the control reservoir the pipe may stand, and the distributor let go, Pa; negative on one that sticks, until its release valve is open.</summary>
+        public double ReleaseThreshold => Sticks && !releaseValveOpen && !ReleaseHeld ? -StickingRise : spec.ReleaseThreshold;
+
+        // How far over its control reservoir the pipe frees a distributor that sticks, Pa.
+        private const double StickingRise = 0.1 * Air.Bar;
+
         /// <inheritdoc/>
         public double IndependentCylinder { get; set; }
 
@@ -337,6 +479,9 @@ namespace RealisticBrakes.Core
             ChargeFlow = 0;
             if (isolated)
             {
+                // Cut in again, the accelerator starts from the pipe as it then stands.
+                followed = settled = double.NaN;
+                Accelerating = false;
                 Applied = false;
                 TargetCylinder = 0;
                 // A pull, short or held, vents the cylinder and the control chamber for as long as the car stays cut out.
@@ -370,30 +515,53 @@ namespace RealisticBrakes.Core
                     exhausted += spec.ReleaseValve.Vent(AuxiliaryReservoir, dt);
             }
 
+            exhausted += Accelerate(pipe, dt);
             var reduction = ControlReservoir.Pressure - pipe.Pressure;
+            // What direct release goes by: the pipe over a couple of seconds. Its quick service's gulp makes a dip that fills
+            // again from the next cars, which isn't the driver's release.
+            var felt = reduction;
+            if (!double.IsNaN(spec.DirectReleaseRise))
+            {
+                settled = double.IsNaN(settled) ? pipe.Pressure : settled + (pipe.Pressure - settled) * (1 - Math.Exp(-dt / SettledSeconds));
+                felt = ControlReservoir.Pressure - settled;
+            }
             if (!Applied && reduction > spec.ApplyThreshold)
             {
                 Applied = true;
                 deepestReduction = 0;
             }
-            else if (Applied && reduction < spec.ReleaseThreshold)
+            else if (Applied && reduction < ReleaseThreshold)
                 Applied = false;
+            // Direct release: a rise lets the application go whole. The working chamber's air goes with it, so the next one is
+            // measured from the pipe as it stands then, and one made before the train has recharged is weaker.
+            else if (Applied && !Sticks && !releaseValveOpen && !ReleaseHeld && spec.ReleasesWhole(Mode) && deepestReduction - felt > spec.DirectReleaseRise)
+            {
+                // At once, so it isn't in the exhaust's flow: heard, it would be a bang.
+                ControlReservoir.Pressure = Math.Min(ControlReservoir.Pressure, pipe.Pressure);
+                Applied = false;
+            }
             // Released, the release valve closes by itself.
             if (!Applied)
                 releaseValveOpen = false;
 
             if (Applied)
             {
+                // Its own quick service takes a gulp of the pipe, which isn't the fall the accelerator opens on.
+                var beforeGulp = pipe.Pressure;
                 spec.QuickService.PassOneWay(pipe, QuickServiceChamber, dt);
-                deepestReduction = Math.Max(deepestReduction, reduction);
-                var target = spec.MaximumCylinder * reduction / spec.FullServiceReduction;
-                var emergency = !double.IsNaN(spec.EmergencyCylinder) && reduction > spec.EmergencyReduction;
+                followed -= beforeGulp - pipe.Pressure;
+                deepestReduction = Math.Max(deepestReduction, felt);
+                // One that sticks, or that releases whole, holds the most it was applied to: a rise that doesn't free it doesn't
+                // ease it either (a review, 2026-12-22: a light application was off after half the rise).
+                var holding = Sticks || spec.ReleasesWhole(Mode) ? Math.Max(deepestReduction, reduction) : reduction;
+                var target = spec.MaximumCylinder * holding / spec.FullServiceReduction;
+                var emergency = !double.IsNaN(spec.EmergencyCylinder) && holding > spec.EmergencyReduction;
                 // The first stage holds its minimum application until the driver starts to release.
-                if (reduction > deepestReduction - ReleasingMargin)
+                if (holding > deepestReduction - ReleasingMargin)
                     target = Math.Max(target, spec.FirstStageCylinder);
                 target = emergency ? spec.EmergencyCylinder : Math.Min(target, spec.MaximumCylinder);
-                if (Load == LoadSetting.Empty)
-                    target *= spec.EmptyRatio;
+                if (Load != LoadSetting.Loaded)
+                    target = Load == LoadSetting.Empty ? spec.EmptyTarget(target) : spec.MediumTarget(target);
                 // Another mod's independent on the car holds it at no less (ICarValve.IndependentCylinder).
                 target = Math.Max(target, Math.Max(0, IndependentCylinder));
                 TargetCylinder = target;
@@ -402,7 +570,7 @@ namespace RealisticBrakes.Core
             else
             {
                 var ceiling = Air.Atmosphere + ControlLimit;
-                ChargeFlow += Math.Max(0, controlCharging.Pass(pipe, ControlReservoir, dt, ceiling)) / dt;
+                ChargeFlow += Math.Max(0, (pipe.Pressure < ControlReservoir.Pressure ? controlEmptying : controlCharging).Pass(pipe, ControlReservoir, dt, ceiling)) / dt;
                 // Held over the ceiling (charged behind a valve that holds the pipe higher), it comes down to it through the
                 // same choke while released, so a lower running pressure later doesn't apply the car.
                 if (ControlReservoir.Pressure > ceiling)
@@ -419,6 +587,37 @@ namespace RealisticBrakes.Core
 
             PipeDraw = (pipeBefore - pipe.Mass) / dt;
             ExhaustFlow = exhausted / dt;
+        }
+
+        // The emergency accelerator: a slow copy of the pipe lags behind it by how fast it falls. Past the accelerator's rate the
+        // valve opens the pipe to the air, which carries the emergency to the next car. It closes with the pipe well down, or
+        // no longer falling: an engine that feeds the pipe against it could otherwise keep it open for good (a review,
+        // 2026-12-22).
+        private double followed = double.NaN;
+        // The pipe as direct release feels it (Step).
+        private double settled = double.NaN;
+        private const double SettledSeconds = 2;
+        private const double FollowedSeconds = 0.4;
+        // The share of the rate's lag it opens at: a fall at the rate reaches it in half a second.
+        private const double OpensAt = 0.75;
+        private const double ClosesUnder = Air.Atmosphere + 1.75 * Air.Bar;
+        private const double StillFalling = 0.02 * Air.Bar;
+
+        /// <summary>Whether the emergency accelerator stands open.</summary>
+        public bool Accelerating { get; private set; }
+
+        private double Accelerate(Chamber pipe, double dt)
+        {
+            if (double.IsNaN(spec.AcceleratorRate))
+                return 0;
+            if (double.IsNaN(followed) || followed < pipe.Pressure)
+                followed = pipe.Pressure;
+            followed += (pipe.Pressure - followed) * (1 - Math.Exp(-dt / FollowedSeconds));
+            if (followed - pipe.Pressure > OpensAt * spec.AcceleratorRate * FollowedSeconds)
+                Accelerating = true;
+            if (pipe.Pressure < ClosesUnder || followed - pipe.Pressure < StillFalling)
+                Accelerating = false;
+            return Accelerating ? spec.Accelerator.Vent(pipe, dt) : 0;
         }
 
         private void ChargeAuxiliary(Chamber pipe, double dt)

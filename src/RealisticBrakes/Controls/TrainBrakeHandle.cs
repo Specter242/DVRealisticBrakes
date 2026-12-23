@@ -137,9 +137,7 @@ namespace RealisticBrakes.Controls
             entry.Hand = hand;
             entry.Car = car;
             remoteFills.RemoveAll(z => z.Value != HandleZone.Fill || z.Hand == LocalHand);
-            // A self-lapping handle's filling stroke springs back as the hand leaves it; a steam engine's release stays where
-            // it's put (a review, 2026-10-27, found a departing driver's release cancelled).
-            if (zone == HandleZone.Fill && hand != LocalHand && system.selfLappingController && !remoteFills.Contains(entry))
+            if (zone == HandleZone.Fill && hand != LocalHand && SprungRelease(car) && !remoteFills.Contains(entry))
                 remoteFills.Add(entry);
         }
 
@@ -166,14 +164,33 @@ namespace RealisticBrakes.Controls
             remoteFills.Remove(entry);
         }
 
-        /// <summary>Whether a handle left in <paramref name="zone"/> stays there, to be saved: all but a diesel's sprung filling stroke.</summary>
-        public static bool Stays(HandleZone zone, BrakeSystem system) =>
-            zone == HandleZone.Holding || zone == HandleZone.Emergency || (zone == HandleZone.Fill && system != null && !system.selfLappingController);
+        // Also needed before the cab loads, when restoring a save or a remote hand.
+        private static bool SprungRelease(TrainCar car)
+        {
+            // A cab that's already loaded keeps the spring it was fitted with.
+            var system = car.brakeSystem;
+            if (byBrakes.TryGetValue(system, out var handle) && handle != null)
+                return handle.Layout.SpringsBack;
+            // The No. 394 stays in I on any engine, a self-lapping diesel's handle too (tracker #415).
+            if (CarAir.IsRussianEngine(car))
+                return false;
+            if (system.selfLappingController)
+                return true;
+            return Main.Settings.H6ReleaseSpring && CarAir.IsAmericanEngine(car);
+        }
+
+        /// <summary>Only latching positions survive a save or reload.</summary>
+        public static bool Stays(HandleZone zone, TrainCar car) =>
+            zone == HandleZone.Holding || zone == HandleZone.Emergency
+            || (zone == HandleZone.Fill && car != null && car.brakeSystem != null && !SprungRelease(car));
 
         /// <summary>The game resets <paramref name="system"/>'s engine for reuse: its handle's added notch goes with it.</summary>
         public static void Forget(BrakeSystem system)
         {
-            if (system == null || !zones.TryGetValue(system, out var entry))
+            if (system == null)
+                return;
+            byBrakes.Remove(system);
+            if (!zones.TryGetValue(system, out var entry))
                 return;
             zones.Remove(system);
             remoteFills.Remove(entry);
@@ -193,8 +210,7 @@ namespace RealisticBrakes.Controls
 
         /// <summary>
         /// A player's hand leaves the session (<paramref name="hand"/>; all,
-        /// when null): their sprung filling strokes end (a diesel's; a steam
-        /// engine's release stays). Returns the engines
+        /// when null): their sprung filling strokes end. Returns the engines
         /// whose stroke ended, for the host to tell its guests.
         /// </summary>
         public static List<TrainCar> ReleaseHands(byte? hand)
@@ -261,11 +277,13 @@ namespace RealisticBrakes.Controls
             var layout = russian ? WidenedHandle.ManualLap(spec.notches)
                 : system.selfLappingController
                 ? WidenedHandle.SelfLapping(spec.notches, fillingStroke: !american)
-                : WidenedHandle.ManualLap(spec.notches, holding: american);
+                : WidenedHandle.ManualLap(spec.notches, holding: american, h6ReleaseSpring: Main.Settings.H6ReleaseSpring);
             var step = (spec.jointLimitMax - spec.jointLimitMin) / (spec.notches - 1);
-            // Value 0, release, is at the joint's lower limit, or its upper on an inverted lever. Holding comes in after running,
-            // so running moves a notch toward release with it, and the stock notches past it keep their places.
+            // Extend the release end by the original notch spacing, twice on the H-6 for release and holding.
+            // This is the upper limit on an inverted lever.
             var atRelease = ((layout.ReleaseNotch ? 1 : 0) + (layout.HoldingNotch ? 1 : 0)) * step;
+            // Fit the H-6's two service detents within its existing arc so the
+            // emergency stop stays within reach, even against a joint limit.
             var atFull = layout.EmergencyNotch ? step : 0f;
             var min = spec.jointLimitMin - (spec.invertDirection ? atFull : atRelease);
             var max = spec.jointLimitMax + (spec.invertDirection ? atRelease : atFull);
@@ -285,6 +303,11 @@ namespace RealisticBrakes.Controls
                 spec.innerLimitMinNotch = 1;
                 spec.innerLimitMaxNotch = layout.Notches - 1;
             }
+            else if (layout.HoldingNotch)
+            {
+                // A custom lever's own inner limits must not spring the H-6 out of release or emergency.
+                spec.useInnerLimitSpring = false;
+            }
             else if (spec.useInnerLimitSpring && layout.ReleaseNotch)
             {
                 // A handle's own spring zone, counted from release, moves with the notches added there.
@@ -301,6 +324,9 @@ namespace RealisticBrakes.Controls
             DetentScroll.Fit(control, spec, handle.TurnLever, () => handle.Layout.StockValue(handle.Notch));
             byBrakes.Remove(system);
             byBrakes.Add(system, handle);
+            // Switching to a sprung cab ends a release left latched by this driver in the previous cab.
+            if (layout.HoldingNotch && layout.SpringsBack && handle.OwnsZone && ZoneOf(system) == HandleZone.Fill)
+                handle.Write(HandleZone.Travel);
 
             var joint = control.GetComponent<HingeJoint>();
             if (joint != null)
@@ -383,12 +409,13 @@ namespace RealisticBrakes.Controls
         }
 
         // The cab unloads: a sprung filling stroke this game's hand holds ends with it; anything else stays, a handle left in
-        // emergency, or a steam engine's release, which stays where it's put.
+        // emergency, or any unsprung release.
         private void OnDisable()
         {
             if (localZone == HandleZone.Fill && Layout != null && Layout.SpringsBack && OwnsZone)
                 Write(HandleZone.Travel);
             localZone = HandleZone.Travel;
+            heldPastReleaseSince = letGoInFillAt = float.NaN;
         }
 
         /// <summary>Where on the widened travel, 0 to 1, a stock value set from outside puts the lever; a value this handle sets on itself stands.</summary>

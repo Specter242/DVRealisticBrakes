@@ -119,7 +119,6 @@ public class ManualLapHandleTests
     [Fact]
     public void ReleaseIsAtOnceAndStays()
     {
-        // As on the H-6: no hold, no spring; the driver brings it back to running.
         Assert.Equal(HandleZone.Fill, Handle.Zone(0, 0));
         Assert.False(Handle.SpringsBack);
     }
@@ -154,39 +153,77 @@ public class HoldingHandleTests
     private static readonly WidenedHandle Handle = WidenedHandle.ManualLap(4, holding: true);
 
     [Fact]
-    public void ItGainsReleaseAndHolding()
+    public void ReleaseIsImmediateAndLatchesByDefault()
     {
-        Assert.Equal(6, Handle.Notches);
-        Assert.True(Handle.HoldingNotch);
+        Assert.False(Handle.SpringsBack);
         Assert.Equal(HandleZone.Fill, Handle.Zone(0, 0));
-        Assert.Equal(HandleZone.Travel, Handle.Zone(1, 0));
-        Assert.Equal(HandleZone.Holding, Handle.Zone(2, 0));
-        Assert.Equal(HandleZone.Travel, Handle.Zone(3, 0));
-        Assert.Equal(HandleZone.Travel, Handle.Zone(5, 0));
+        Assert.Equal(HandleZone.Fill, Handle.Zone(0, 1));
     }
 
     [Fact]
-    public void HoldingReadsAsRunningAndTheStockPositionsKeepTheirValues()
+    public void OptionalSpringChangesOnlyH6Release()
     {
+        var sprung = WidenedHandle.ManualLap(4, holding: true, h6ReleaseSpring: true);
+        Assert.True(sprung.SpringsBack);
+        Assert.Equal(HandleZone.Travel, sprung.Zone(0, 0));
+        Assert.Equal(HandleZone.Travel, sprung.Zone(0, 0.3));
+        Assert.Equal(HandleZone.Fill, sprung.Zone(0, 0.4));
+        Assert.Equal(Handle.Notches, sprung.Notches);
+        for (var notch = 1; notch < Handle.Notches; notch++)
+        {
+            Assert.Equal(Handle.Zone(notch, 0), sprung.Zone(notch, 0));
+            Assert.Equal(Handle.StockValue(notch), sprung.StockValue(notch));
+        }
+        var other = WidenedHandle.ManualLap(4, h6ReleaseSpring: true);
+        Assert.False(other.SpringsBack);
+        Assert.Equal(HandleZone.Fill, other.Zone(0, 0));
+    }
+
+    [Fact]
+    public void RunningHoldingAndLapKeepTheirPositions()
+    {
+        Assert.Equal(HandleZone.Travel, Handle.Zone(1, 1));
+        Assert.Equal(HandleZone.Holding, Handle.Zone(2, 0));
+        Assert.Equal(HandleZone.Travel, Handle.Zone(3, 0));
+    }
+
+    [Fact]
+    public void OneStepPastServiceStillAppliesAndTheNextDumpsImmediately()
+    {
+        Assert.Equal(7, Handle.Notches);
+        Assert.False(Handle.EmergencyNotch); // Emergency is still the stock end stop.
         Assert.Equal(0f, Handle.StockValue(0));
         Assert.Equal(0f, Handle.StockValue(1));
         Assert.Equal(0f, Handle.StockValue(2));
         Assert.Equal(1 / 3f, Handle.StockValue(3), 5);
         Assert.Equal(2 / 3f, Handle.StockValue(4), 5);
-        Assert.Equal(1f, Handle.StockValue(5));
+        Assert.Equal(Handle.StockValue(4), Handle.StockValue(5));
+        Assert.Equal(HandleZone.Travel, Handle.Zone(5, 10));
+        Assert.Equal(1f, Handle.StockValue(6));
+        Assert.Equal(HandleZone.Travel, Handle.Zone(6, 0));
+        Assert.Equal(new[] { 1, 3, 4, 6 }, Enumerable.Range(0, 4).Select(Handle.NotchOf));
+        Assert.Equal(1f, Handle.HandleValue(0.91f));
     }
 
-    [Fact]
-    public void AStockValueSetFromOutsideLandsOnTheStockPositionsOnly()
+    [Theory]
+    [InlineData(4, 3)]
+    [InlineData(11, 10)] // Exactly 0.9 is service.
+    [InlineData(24, 21)] // Several emergency notches on a fine custom handle.
+    public void GuardPrecedesTheFirstEmergencyAndStockCommandsSkipIt(int count, int firstEmergency)
     {
-        for (var stock = 0; stock < 4; stock++)
+        var layout = WidenedHandle.ManualLap(count, holding: true);
+        var emergency = layout.NotchOf(firstEmergency);
+        Assert.Equal(emergency - 2, layout.NotchOf(firstEmergency - 1));
+        Assert.Equal(layout.StockValue(emergency - 2), layout.StockValue(emergency - 1));
+        Assert.InRange(layout.StockValue(emergency - 1), 0.51f, 0.9f);
+        Assert.True(layout.StockValue(emergency) > 0.9f);
+        for (var stock = 0; stock < count; stock++)
         {
-            var value = stock / 3f;
-            var notch = Handle.NotchFor(value);
-            Assert.Equal(Handle.NotchOf(stock), notch);
-            Assert.Equal(value, Handle.StockValue(notch), 5);
-            Assert.Equal(notch / 5f, Handle.HandleValue(value), 5);
+            var value = stock / (float)(count - 1);
+            var notch = layout.NotchFor(value);
+            Assert.Equal(layout.NotchOf(stock), notch);
+            Assert.Equal(value, layout.StockValue(notch), 5);
+            Assert.Equal(notch / (float)(layout.Notches - 1), layout.HandleValue(value), 5);
         }
-        Assert.Equal(new[] { 1, 3, 4, 5 }, Enumerable.Range(0, 4).Select(Handle.NotchOf));
     }
 }

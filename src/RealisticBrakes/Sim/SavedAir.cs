@@ -27,7 +27,7 @@ namespace RealisticBrakes.Sim
         /// <summary>
         /// The car's entry to save, or null when the model hasn't taken the car
         /// on. An engine's handle left in an added notch that stays (holding,
-        /// a steam engine's release, emergency) is saved with it, as the game
+        /// an unsprung release, emergency) is saved with it, as the game
         /// saves only the handle's stock value.
         /// </summary>
         public static JObject Write(BrakeSystem system)
@@ -36,7 +36,7 @@ namespace RealisticBrakes.Sim
                 return null;
             var entry = Write(air.Brake);
             var zone = TrainBrakeHandle.ZoneOf(system);
-            if (HasEngine(air.Brake) && TrainBrakeHandle.Stays(zone, system))
+            if (HasEngine(air.Brake) && TrainBrakeHandle.Stays(zone, air.Car))
                 entry["zone"] = (int)zone;
             return entry;
         }
@@ -65,6 +65,9 @@ namespace RealisticBrakes.Sim
                 // The independent can fill the relay's output with no automatic demand at the pilot.
                 entry["pilot"] = CarAir.Bar(engine.Distributor.Cylinder.Pressure);
                 entry["bailed"] = CarAir.Bar(engine.BailedOff);
+                // How much of it the dynamic brake's interlock let off: an emergency gives that back, not a hand's bail.
+                if (engine.InterlockBailed > 0)
+                    entry["interlockBailed"] = CarAir.Bar(engine.InterlockBailed);
                 if (engine.HeldAutomatic > 0)
                     entry["held"] = CarAir.Bar(engine.HeldAutomatic);
                 // The S-6's air held in the application chamber, as a lapped independent leaves it.
@@ -74,6 +77,13 @@ namespace RealisticBrakes.Sim
                 {
                     entry["er"] = CarAir.Bar(engine.DriverValve.EqualizingReservoir.Pressure);
                     entry["overcharge"] = CarAir.Bar(engine.DriverValve.OverchargeLeft);
+                    if (!double.IsNaN(engine.DriverValve.ReleaseHeldFor))
+                        entry["releaseHeldFor"] = (float)engine.DriverValve.ReleaseHeldFor;
+                    if (engine.DriverValve.Surging)
+                        entry["surging"] = true;
+                    // Cut out since it applied, the valve still owes its let-down the wait for the release.
+                    if (engine.DriverValve.WasApplying && engine.DriverValve.OverchargeLeft > 0)
+                        entry["wasApplying"] = true;
                 }
             }
             return entry;
@@ -152,10 +162,15 @@ namespace RealisticBrakes.Sim
                 valve.QuickActionChamber.Pressure = CarAir.Pa(quick.Value);
         }
 
+        private static bool Russian(UicDistributor valve) => !double.IsNaN(valve.Spec.DirectReleaseRise);
+
         private static void WriteValve(JObject entry, UicDistributor valve, string prefix)
         {
-            entry[prefix + "mode"] = valve.Mode == BrakingMode.Goods ? "G" : "P";
-            entry[prefix + "load"] = valve.Load == LoadSetting.Loaded ? "loaded" : "empty";
+            // A Russian valve's lever sets something else, so its settings have names of their own.
+            entry[prefix + "mode"] = Russian(valve)
+                ? valve.Mode == BrakingMode.Goods ? "RU-G" : "RU-P"
+                : valve.Mode == BrakingMode.Goods ? "G" : "P";
+            entry[prefix + "load"] = valve.Load == LoadSetting.Loaded ? "loaded" : valve.Load == LoadSetting.Medium ? "medium" : "empty";
             entry[prefix + "isolated"] = valve.Isolated;
             entry[prefix + "applied"] = valve.Applied;
             entry[prefix + "deepest"] = CarAir.Bar(valve.DeepestReduction);
@@ -191,7 +206,7 @@ namespace RealisticBrakes.Sim
                     Net.RememberSavedLevers(air);
             }
             var zone = (int?)entry["zone"];
-            if (zone.HasValue && HasEngine(air.Brake) && air.Car != null && TrainBrakeHandle.Stays((HandleZone)zone.Value, air.System))
+            if (zone.HasValue && HasEngine(air.Brake) && air.Car != null && TrainBrakeHandle.Stays((HandleZone)zone.Value, air.Car))
                 TrainBrakeHandle.SetRemoteZone(air.Car, (HandleZone)zone.Value, TrainBrakeHandle.LocalHand);
         }
 
@@ -224,6 +239,7 @@ namespace RealisticBrakes.Sim
                 if (pilot >= 1f)
                     engine.Distributor.Cylinder.Pressure = CarAir.Pa(pilot.Value);
                 engine.BailedOff = ((float?)entry["bailed"] ?? 0f) * Air.Bar;
+                engine.InterlockBailed = ((float?)entry["interlockBailed"] ?? 0f) * Air.Bar;
                 // An E-T engine's brake held through release (none on other engines).
                 if (engine.Spec.HoldsAutomaticBrake)
                     engine.HeldAutomatic = ((float?)entry["held"] ?? 0f) * Air.Bar;
@@ -238,6 +254,8 @@ namespace RealisticBrakes.Sim
                     var overcharge = (float?)entry["overcharge"];
                     if (overcharge.HasValue)
                         engine.DriverValve.RestoreOvercharge(overcharge.Value * Air.Bar);
+                    engine.DriverValve.RestoreLetDown((float?)entry["releaseHeldFor"] ?? double.NaN, (bool?)entry["surging"] ?? false,
+                        (bool?)entry["wasApplying"] ?? false);
                 }
             }
         }
@@ -245,11 +263,12 @@ namespace RealisticBrakes.Sim
         private static void ReadValve(JObject entry, UicDistributor valve, string prefix)
         {
             var mode = (string)entry[prefix + "mode"];
-            if (mode != null)
-                valve.Mode = mode == "P" ? BrakingMode.Passenger : BrakingMode.Goods;
+            // One saved on the other equipment, or on Russian before 1.6.9 had its valves, comes in at this one's own setting.
+            if (mode != null && mode.StartsWith("RU-", System.StringComparison.Ordinal) == Russian(valve))
+                valve.Mode = mode.EndsWith("P", System.StringComparison.Ordinal) ? BrakingMode.Passenger : BrakingMode.Goods;
             var load = (string)entry[prefix + "load"];
             if (load != null)
-                valve.Load = load == "empty" ? LoadSetting.Empty : LoadSetting.Loaded;
+                valve.Load = load == "empty" ? LoadSetting.Empty : load == "medium" && valve.Spec.HasMedium ? LoadSetting.Medium : LoadSetting.Loaded;
             valve.Isolated = (bool?)entry[prefix + "isolated"] ?? false;
             var applied = (bool?)entry[prefix + "applied"];
             if (applied.HasValue)

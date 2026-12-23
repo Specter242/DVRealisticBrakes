@@ -33,7 +33,7 @@ namespace RealisticBrakes.Sim
                 // A car arrives with its empty/loaded lever set for its load; a save's own lever is applied after this.
                 var mass = car != null && car.massController != null ? car.massController.TotalMass : 0f;
                 if (mass > 0f)
-                    brake.Valve.Load = rigging.SettingFor(mass);
+                    brake.Valve.Load = SettingFor(rigging, brake, mass);
             }
             // A rigged car's bogies may hold an earlier model's force (a pooled car, a rebuilt model): the first restore writes the game's.
             forceOverridden = rigging != null;
@@ -52,6 +52,21 @@ namespace RealisticBrakes.Sim
         public TrainCar Car { get; }
 
         public CarBrake Brake { get; }
+
+        // Whether the car's faults and its leak are on it now (Core.CarFaults).
+        private bool faulty;
+        private bool leaking;
+
+ internal bool FitFaults(bool on, bool leaks)
+        {
+            leaks &= on;
+            if (on == faulty && leaks == leaking)
+                return false;
+            faulty = on;
+            leaking = leaks;
+            CarFaults.Of(Car != null && Car.logicCar != null ? Car.logicCar.carGuid : null).Fit(Brake, on, leaks);
+            return true;
+        }
 
         /// <summary>The line the car last ran in, so a rebuilt one keeps the hoses' flows.</summary>
         public BrakeLine Line { get; set; }
@@ -154,10 +169,12 @@ namespace RealisticBrakes.Sim
                 else
                 {
                     // An American coach has graduated-release passenger equipment, which the distributor in P stands for.
-                    // Russian cars: UIC distributors stand in for the No. 483 and No. 292 until those are built, their control
-                    // reservoirs held to the No. 394's charging pressure, which has no low-pressure overcharge.
+                    // Russian cars have the No. 483, freight, in its plain setting, or the No. 292, coaches, in its short-train
+                    // one, their working chambers held to the No. 394's charging pressure.
                     var valve = american ? new UicDistributor(UicDistributorSpec.AmericanCoach()) { Mode = BrakingMode.Passenger }
-                        : russian ? new UicDistributor(new UicDistributorSpec { ControlReservoirLimit = ChargingPressure }) { Mode = ModeFor(car) }
+                        : russian && !RussianCarValves ? new UicDistributor(new UicDistributorSpec { ControlReservoirLimit = ChargingPressure }) { Mode = ModeFor(car) }
+                        : russian ? IsCoach(car) ? new UicDistributor(UicDistributorSpec.Russian292(ChargingPressure)) { Mode = BrakingMode.Passenger }
+                            : new UicDistributor(UicDistributorSpec.Russian483(ChargingPressure)) { Mode = BrakingMode.Goods }
                         : new UicDistributor { Mode = ModeFor(car) };
                     valve.Restore(Pa(system.controlReservoirPressure), Pa(system.auxReservoirPressure), Pa(system.brakeCylinderPressureUnsmoothed), pipe);
                     brake = new CarBrake(length, geometry, valve);
@@ -266,6 +283,16 @@ namespace RealisticBrakes.Sim
             var livery = car != null ? car.carLivery : null;
             return EngineStandards.For(settings.EveryEngineUsesSetting, setting, livery?.id, livery?.parentType?.id) == AirStandard.American;
         }
+
+        // The load stage a car of this mass is set to: of three on a valve with a middle one.
+        private static LoadSetting SettingFor(BrakeRigging rigging, CarBrake brake, double mass) =>
+            brake.Distributor != null && brake.Distributor.Spec.HasMedium ? rigging.SettingOfThree(mass) : rigging.SettingFor(mass);
+
+        /// <summary>
+        /// Whether Russian cars have the No. 483 and No. 292. Deferred for this release
+        /// (tracker #57), so Russian cars keep the European distributors.
+        /// </summary>
+        internal static readonly bool RussianCarValves = false;
 
         private static BrakingMode ModeFor(TrainCar car) => IsCoach(car) ? BrakingMode.Passenger : Main.Settings.FreightMode;
 

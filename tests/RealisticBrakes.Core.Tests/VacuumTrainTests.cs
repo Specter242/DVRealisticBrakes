@@ -13,6 +13,40 @@ namespace RealisticBrakes.Core.Tests;
         rig.RunUntil(() => Inches(rig.Rear.PipeSection) <= inches, limit);
 
     [Fact]
+    public void AColdEngineCannotRaiseSteamBrakePressure()
+    {
+        var rig = new VacuumRig(0, FourWheelWagon);
+        rig.Engine.Supply = 0;
+        rig.Engine.Independent = 1;
+        rig.Run(5);
+        Assert.Equal(0, rig.Engine.SteamBrakePressure);
+    }
+
+    [Fact]
+    public void ACutOutEngineDoesNotSpendSteamOnEjectors()
+    {
+        var rig = new VacuumRig(0, FourWheelWagon);
+        rig.Engine.CutIn = false;
+        rig.Run(1);
+        Assert.Equal(0, rig.Engine.SteamFlow);
+    }
+
+    [Fact]
+    public void LightEngineReliefSettlesInRelease()
+    {
+        var engine = new VacuumEngine(VacuumEngineSpec.Steam()) { Position = VacuumValvePosition.Release };
+        var pipe = new Chamber(0.01, Vacuum.FromInches(21));
+        for (int i = 0; i < 1000; i++)
+            engine.Step(pipe, BrakeLine.MaxSubstep);
+        var pressure = pipe.Pressure;
+        for (int i = 0; i < 60; i++)
+        {
+            engine.Step(pipe, BrakeLine.MaxSubstep);
+            Assert.InRange(Math.Abs(pipe.Pressure - pressure), 0, 1);
+        }
+    }
+
+    [Fact]
     public void TheSmallEjectorHoldsWhatItHeldAgainstTheLeakHoles()
     {
         // Gresham 1925, Fig. 3: the 20 mm Dreadnought held about 22 in against a ¼ in hole. The relief valve set out of the way.

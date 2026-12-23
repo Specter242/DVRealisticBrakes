@@ -68,7 +68,7 @@ namespace RealisticBrakes
                 UpdateContent();
                 return;
             }
-            text.AppendLine($"Realistic Brakes: {line.Cars.Count} cars, gauge bar");
+            text.AppendLine($"Realistic Brakes: {line.Cars.Count} cars, gauge {PressureText.Unit}");
             text.AppendLine(" #  car            pipe   ctrl   aux    cyl    (ctrl: the American valve's emergency reservoir)");
             var count = set.cars.Count;
             for (var i = 0; i < count; i++)
@@ -95,7 +95,7 @@ namespace RealisticBrakes
                     text.Append("     -      - ");
                 text.Append(brake.Cylinder != null ? $"{G(brake.Cylinder.Pressure),5}" : "    -");
                 if (brake.Distributor != null)
-                    text.Append($" {(brake.Distributor.Mode == BrakingMode.Goods ? 'G' : 'P')}{(brake.Distributor.Load == LoadSetting.Empty ? " empty" : "")}{(brake.Distributor.Applied ? " on" : "")}");
+                    text.Append($" {ModeOf(brake.Distributor)}{(brake.Distributor.Load == LoadSetting.Empty ? " empty" : brake.Distributor.Load == LoadSetting.Medium ? " medium" : "")}{(brake.Distributor.Applied ? " on" : "")}");
                 if (american != null)
                     text.Append($" AB{(american.Load == LoadSetting.Empty ? " empty" : "")}{(american.Retainer != Retainer.Exhaust ? " " + american.Retainer : "")}{(american.Emergency ? " EMERGENCY" : american.Applied ? " on" : "")}");
                 if (brake.Locomotive != null)
@@ -152,9 +152,9 @@ namespace RealisticBrakes
                 {
                     text.Append($"     -      - {engine.BrakeShare,5:P0} {engine.Position}{(engine.CutIn ? "" : " cut out")}{(engine.PumpOn ? "" : " pump off")}");
                     if (engine.Spec.SteamBrake)
-                        text.Append($" steam {(engine.SteamBrakePressure / 6894.757).ToString("F0", CultureInfo.InvariantCulture)} psi");
+                        text.Append($" steam {PressureText.Of(engine.SteamBrakePressure)}");
                     else
-                        text.Append($" MR {G(engine.MainReservoir.Pressure)}");
+                        text.Append($" MR {G(engine.MainReservoir.Pressure)} {PressureText.Unit}");
                 }
                 AppendFlags(system, air);
                 text.AppendLine();
@@ -215,7 +215,16 @@ namespace RealisticBrakes
                 cockShut = true;
         }
 
-        private static string G(double pascals) => Air.ToGaugeBar(pascals).ToString("F2", CultureInfo.InvariantCulture);
+        // A car's lever: G or P, or on a Russian car plain or mountain, long or short.
+        private static string ModeOf(UicDistributor valve)
+        {
+            var goods = valve.Mode == BrakingMode.Goods;
+            if (double.IsNaN(valve.Spec.DirectReleaseRise))
+                return goods ? "G" : "P";
+            return valve.Spec.GraduatedInPassenger ? goods ? "plain" : "mountain" : goods ? "long" : "short";
+        }
+
+        private static string G(double pascals) => PressureText.Number(pascals - Air.Atmosphere, "F2");
 
         private static string Trim(string s, int n) => string.IsNullOrEmpty(s) ? "" : s.Length <= n ? s : s.Substring(0, n);
     }

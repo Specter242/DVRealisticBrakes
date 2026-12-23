@@ -31,6 +31,9 @@ if [[ -f "$dv/Mods/Multiplayer/MultiplayerAPI.dll" ]]; then
         exit 1
     fi
     mp_dll="$repo/src/RealisticBrakes.Multiplayer/bin/Release/net48/RealisticBrakes.Multiplayer.dll"
+else
+    # Said, not silent: a pass without it says nothing about multiplayer.
+    echo "NOT CHECKED: the multiplayer integration, for want of $dv/Mods/Multiplayer/MultiplayerAPI.dll"
 fi
 # A player may not have the Multiplayer mod: the check runs without its assembly.
 bin="$project/bin/Release/net48"

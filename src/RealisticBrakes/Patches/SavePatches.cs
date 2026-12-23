@@ -25,6 +25,30 @@ namespace RealisticBrakes.Patches
         }
     }
 
+    // BaseSpawn consumes a deleted unique car's entry without going through InstantiateCarFromSavegame.
+    [HarmonyPatch(typeof(CarSpawner), "BaseSpawn")]
+    [OptionalPatch]
+    internal static class UniqueCarLoadPatch
+    {
+        private static void Prefix(CarSpawner __instance, UnityEngine.GameObject carToSpawn, bool uniqueCar, out JObject __state)
+        {
+            __state = null;
+            if (!uniqueCar || !Main.Active || carToSpawn == null)
+                return;
+            var prefab = carToSpawn.GetComponentInChildren<TrainCar>(true);
+            if (prefab != null && prefab.carLivery != null)
+                __state = __instance.GetDeletedUniqueCarData()[prefab.carLivery.id] as JObject;
+        }
+
+        private static void Postfix(TrainCar __result, JObject __state)
+        {
+            if (__state != null && __result != null && __result.logicCar != null
+                && !string.IsNullOrEmpty(__result.logicCar.carGuid) && __result.logicCar.carGuid == (string)__state["carGuid"]
+                && __state[SavedAir.Key] is JObject entry)
+                SavedAir.Hold(__result.brakeSystem, entry);
+        }
+    }
+
     /// <summary>Holds a saved car's own air until the model builds the car's (<see cref="SavedAir"/>).</summary>
     [HarmonyPatch(typeof(CarsSaveManager), "InstantiateCarFromSavegame")]
     internal static class CarLoadPatch

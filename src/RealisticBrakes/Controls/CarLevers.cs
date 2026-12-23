@@ -125,6 +125,10 @@ namespace RealisticBrakes.Controls
             /// </summary>
             private void KeepApart()
             {
+                // LeverBase initializes its hinge a frame after enable.
+                foreach (var lever in GetComponentsInChildren<CarLever>())
+                    if (lever.GetComponent<HingeJoint>() == null)
+                        return;
                 apart = true;
                 var levers = new List<Collider[]>();
                 foreach (Transform holder in transform)
@@ -286,9 +290,12 @@ namespace RealisticBrakes.Controls
                 yield break;
             }
             var freight = CarAir.RiggingFor(car) != null;
-            if (freight)
+            var russian = CarAir.RussianCarValves && Main.Settings.Equipment == Equipment.Russian;
+            // A Russian coach's No. 292 has its long and short train settings.
+            if (freight || (russian && CarAir.IsCoach(car)))
                 yield return CarLeverKind.BrakingMode;
-            if (freight && Main.Settings.ManualEmptyLoaded && Main.Settings.BrakeForceFromCar)
+            // The No. 483 has three load stages, which this lever's two notches can't set: they set themselves.
+            if (freight && !russian && Main.Settings.ManualEmptyLoaded && Main.Settings.BrakeForceFromCar)
                 yield return CarLeverKind.EmptyLoaded;
             yield return CarLeverKind.IsolatingCock;
         }
@@ -347,10 +354,13 @@ namespace RealisticBrakes.Controls
         }
 
         // Each notch's name, from the first (the lever's value 0) on: the valve's settings in its order (NotchOf).
-        private static string[] PositionNames(CarLeverKind kind)
+        private static string[] PositionNames(TrainCar car, CarLeverKind kind)
         {
             switch (kind)
             {
+                // The No. 483's plain and mountain, and the No. 292's long and short train (tracker #57).
+                case CarLeverKind.BrakingMode when CarAir.RussianCarValves && Main.Settings.Equipment == Equipment.Russian:
+                    return CarAir.IsCoach(car) ? new[] { "LONG", "SHORT" } : new[] { "PLAIN", "MOUNTAIN" };
                 case CarLeverKind.BrakingMode: return new[] { "G", "P" };
                 case CarLeverKind.EmptyLoaded: return new[] { "EMPTY", "LOADED" };
                 case CarLeverKind.Retainer: return new[] { "EX", "LP", "HP", "SD" };
@@ -362,11 +372,16 @@ namespace RealisticBrakes.Controls
         private const float PositionHeight = 0.02f;
         private const float PositionBeyond = 0.03f;
 
+        // A letter's width by its height, and the room kept between the handle's tip and a name's near end, m: a longer name
+        // stands farther out, or the handle covers its end (in game, job 7923: "PLAI" for PLAIN).
+        private const float LetterWidth = 0.6f;
+        private const float PositionGap = 0.02f;
+
  private static void PositionLabels(TrainCar car, Transform holder, CarLeverKind kind, TextMeshPro font, Seat seat, Vector3 at, Vector3 outward, Quaternion facing)
         {
             var control = holder.Find(SourceControl);
             var spec = control != null ? control.GetComponent<Lever>() : null;
-            var names = PositionNames(kind);
+            var names = PositionNames(car, kind);
             if (spec == null || spec.jointAxis.sqrMagnitude < 1e-8f)
                 return;
             var axis = spec.jointAxis.normalized;
@@ -374,13 +389,14 @@ namespace RealisticBrakes.Controls
             if (tip.sqrMagnitude < 1e-10f)
                 return;
             var scale = Mathf.Max(control.lossyScale.x, 1e-4f);
-            var reach = tip.magnitude + PositionBeyond / scale;
             var step = names.Length > 1 ? (spec.jointLimitMax - spec.jointLimitMin) / (names.Length - 1) : 0f;
             var up = Frame(car).up;
             for (var k = 0; k < names.Length; k++)
             {
                 var angle = spec.jointLimitMin + step * (spec.invertDirection ? names.Length - 1 - k : k);
-                var spot = control.TransformPoint(Quaternion.AngleAxis(angle, axis) * tip.normalized * reach);
+                var way = Quaternion.AngleAxis(angle, axis) * tip.normalized;
+                var half = names[k].Length * LetterWidth * PositionHeight / 2f * Mathf.Abs(Vector3.Dot(control.TransformDirection(way), facing * Vector3.right));
+                var spot = control.TransformPoint(way * (tip.magnitude + Mathf.Max(PositionBeyond, half + PositionGap) / scale));
                 var face = facing;
                 if (seat.SnapLabels && Surface(car, spot, outward, out var surface, out var normal))
                 {

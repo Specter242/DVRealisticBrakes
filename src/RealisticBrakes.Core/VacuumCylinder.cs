@@ -205,7 +205,14 @@ namespace RealisticBrakes.Core
         }
 
         /// <summary>A short pull on the cord: air into the chamber until the piston falls, and the car stays released.</summary>
-        public void PullRelease() => pulling = true;
+        public void PullRelease()
+        {
+            pulling = true;
+            Pulls++;
+        }
+
+        /// <inheritdoc/>
+        public int Pulls { get; private set; }
 
         public void Step(Chamber pipe, double dt)
         {

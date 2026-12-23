@@ -16,6 +16,33 @@ namespace RealisticBrakes.Core.Tests;
         return BrakeRigging.StockBrakingFactor(cylinder) * Hopper.ForceShare(mass);
     }
 
+    [Theory]
+    [InlineData(24000, 86000)]
+    [InlineData(15000, 95000)]
+    [InlineData(30000, 60000)]
+    public void AnEmptyCarBrakesInStepWithALoadedOneFromTheFirstStage(double emptyMass, double loadedMass)
+    {
+        // Tracker #473: scaled whole, the empty setting gave a hopper no force up to a 0.55 bar reduction.
+        var rigging = new BrakeRigging(emptyMass, loadedMass);
+        var spec = new UicDistributorSpec();
+        spec.EmptyRatio = rigging.EmptyRatio(spec.MaximumCylinder);
+        foreach (var reduction in new[] { 0.3, 0.45, 0.6, 0.8, 1.0, 1.25 })
+        {
+            var cylinder = Math.Max(spec.FirstStageCylinder, spec.MaximumCylinder * reduction * Air.Bar / spec.FullServiceReduction);
+            var loaded = BrakeRigging.StockBrakingFactor(cylinder);
+            var empty = BrakeRigging.StockBrakingFactor(spec.EmptyTarget(cylinder)) * rigging.ForceShare(emptyMass);
+            Assert.True(empty > 0, $"no force at a {reduction} bar reduction");
+            Assert.InRange(empty / loaded, 0.88, 1.01);
+        }
+        Assert.Equal(rigging.EmptyCylinder, spec.EmptyTarget(spec.MaximumCylinder), 3);
+        // Never more than the loaded setting gives, and never falling as the application deepens.
+        for (var bar = 0.05; bar < 3.8; bar += 0.05)
+        {
+            Assert.True(spec.EmptyTarget(bar * Air.Bar) <= bar * Air.Bar + 1e-6);
+            Assert.True(spec.EmptyTarget(bar * Air.Bar) >= spec.EmptyTarget((bar - 0.05) * Air.Bar));
+        }
+    }
+
     [Fact]
     public void AFullCarOnLoadedStopsAsTheGameDid() => Assert.Equal(1, Deceleration(Loaded, LoadSetting.Loaded), 6);
 

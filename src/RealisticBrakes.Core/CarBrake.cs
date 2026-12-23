@@ -69,6 +69,9 @@ namespace RealisticBrakes.Core
         /// <summary>A leak between the car's pipe and the air (whichever way the air runs), or a closed orifice for none.</summary>
         public Orifice PipeLeak { get; set; }
 
+        /// <summary>A leak past the cylinder's packing (<see cref="CarFaults"/>), or a closed orifice for none.</summary>
+        public Orifice CylinderLeak { get; set; }
+
         /// <summary>The outside vent's bore: a brake valve's emergency port (<see cref="DriverBrakeValveSpec.EmergencyPort"/>).</summary>
         public static readonly Orifice OutsideVentPort = new Orifice(25.0);
 
@@ -185,6 +188,8 @@ namespace RealisticBrakes.Core
             Valve?.Step(PipeSection, dt);
             Locomotive?.Step(PipeSection, dt);
             VacuumEngine?.Step(PipeSection, dt);
+            if (CylinderLeak.IsOpen && Cylinder != null)
+                CylinderLeak.Vent(Cylinder, dt);
             if (PipeLeak.IsOpen)
                 PipeLeak.OpenToAtmosphere(PipeSection, dt);
             OutsideVentFlow = OutsideVent && dt > 0 ? Math.Abs(OutsideVentPort.OpenToAtmosphere(PipeSection, dt)) / dt : 0;

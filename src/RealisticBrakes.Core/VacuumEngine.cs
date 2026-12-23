@@ -235,6 +235,18 @@ namespace RealisticBrakes.Core
         /// <summary>A diesel's cylinders' exhaust in the last step, kg/s.</summary>
         public double ExhaustFlow { get; private set; }
 
+        /// <summary>
+        /// Takes the train brake's share on the engine, and what's left of a bail, from the train pipe at
+        /// <paramref name="pipePressure"/>. On a multiplayer guest, whose pipe the host runs, this is all of the engine
+        /// that goes on here: without it a bail found nothing to let off (tracker #476).
+        /// </summary>
+        public void Follow(double pipePressure)
+        {
+            AutomaticShare = Math.Max(0, Math.Min(1, (pipePressure - spec.OwnBrakeOffAt) / (Air.Atmosphere - spec.OwnBrakeOffAt)));
+            // A release shrinks the bail with the application, so what's bailed never outlasts it.
+            BailedOff = CanBailOff ? Math.Max(0, Math.Min(BailedOff, AutomaticShare)) : 0;
+        }
+
  public void MirrorState(double cylinderPa, double mainResPa, double steamBrakePa, double supply, bool pumpOn, bool largeOn, bool cutIn, double steamFlow)
         {
             Cylinder.Pressure = cylinderPa;
@@ -341,23 +353,28 @@ namespace RealisticBrakes.Core
             var byValve = admitted;
             var over = spec.ReliefSetting - pipe.Pressure;
             if (over > 0)
-                admitted -= spec.ReliefPort.Opened(over / spec.ReliefBand).OpenToAtmosphere(pipe, dt);
+            {
+                // On a short pipe the full port can cross the setting in one substep.
+                // Seat it as soon as enough air has entered to reach the setting.
+                var port = spec.ReliefPort.Opened(over / spec.ReliefBand);
+                var relief = Math.Min(port.MassFlow(Air.Atmosphere, pipe.Pressure) * dt, pipe.MassToReach(spec.ReliefSetting));
+                pipe.Mass += relief;
+                admitted += relief;
+            }
 
             var supply = spec.SteamBrake ? Math.Max(0, Math.Min(1, Supply)) : 1;
-            SteamFlow = spec.SteamBrake ? supply * ((PumpOn ? spec.SmallEjectorSteam : 0) + (large && CutIn ? spec.LargeEjectorSteam : 0)) : 0;
+            SteamFlow = spec.SteamBrake && CutIn ? supply * ((PumpOn ? spec.SmallEjectorSteam : 0) + (large && CutIn ? spec.LargeEjectorSteam : 0)) : 0;
             PumpFlow = pumped / dt;
             AdmitFlow = Math.Max(0, admitted) / dt;
             ValveAdmitFlow = Math.Max(0, byValve) / dt;
 
             if (CompressorFlow > 0)
                 MainReservoir.Mass += CompressorFlow * dt;
-            AutomaticShare = Math.Max(0, Math.Min(1, (pipe.Pressure - spec.OwnBrakeOffAt) / (Air.Atmosphere - spec.OwnBrakeOffAt)));
-            // A release shrinks the bail with the application, so what's bailed never outlasts it.
-            BailedOff = CanBailOff ? Math.Max(0, Math.Min(BailedOff, AutomaticShare)) : 0;
+            Follow(pipe.Pressure);
             var demand = Math.Max(AutomaticShare - BailedOff, Math.Max(0, Math.Min(1, Independent)));
             ExhaustFlow = 0;
             if (spec.SteamBrake)
-                StepSteamBrake(demand, dt);
+                StepSteamBrake(Math.Min(demand, supply), dt);
             else
                 StepAirBrake(demand, dt);
         }

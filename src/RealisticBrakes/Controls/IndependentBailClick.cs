@@ -92,7 +92,7 @@ namespace RealisticBrakes.Controls
                     Net.Report(new NetAction(car, NetActionKind.Bail, BailLetGo, 0));
                 }
                 if (BailedThisHold > MinNoticed)
-                    Notice.Show($"Bailed off {BailedThisHold / Core.Air.Bar:F1} bar of the engine's brake; the train's stays on");
+                    Notice.Show($"Bailed off {Core.PressureText.Of(BailedThisHold)} of the engine's brake; the train's stays on");
                 BailedThisHold = 0;
             }
 

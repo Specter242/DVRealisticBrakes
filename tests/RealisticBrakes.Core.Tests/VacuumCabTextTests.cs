@@ -155,7 +155,7 @@ namespace RealisticBrakes.Core.Tests;
         steam.Engine.Position = VacuumValvePosition.Apply;
         steam.Run(5);
         var text = VacuumCabText.Independent(steam.Engine, true);
-        Assert.StartsWith("Independent brake: 90 psi of steam (of 180 psi); train brake on the engine", text);
+        Assert.StartsWith("Independent brake: 6.2 bar of steam (of 12.4 bar); train brake on the engine", text);
         Assert.DoesNotContain("bail", text);
     }
 

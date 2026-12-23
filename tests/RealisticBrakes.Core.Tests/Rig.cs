@@ -13,14 +13,14 @@ internal sealed class Rig
     public static readonly PipeGeometry Geometry = PipeGeometry.Uic();
 
     public Rig(int cars, BrakingMode mode = BrakingMode.Goods, bool charged = true, double carLength = 15, bool american = false,
-        LocomotiveBrakeSpec? engine = null, DriverBrakeValveSpec? driver = null)
+        LocomotiveBrakeSpec? engine = null, DriverBrakeValveSpec? driver = null, Func<ICarValve>? valve = null)
     {
         engine ??= new LocomotiveBrakeSpec();
         engine.MainReservoirVolume = 2.0;
         Engine = new LocomotiveBrake(engine, new DriverBrakeValve(driver));
         var all = new List<CarBrake> { new(20, Geometry, locomotive: Engine) };
         for (var i = 0; i < cars; i++)
-            all.Add(new CarBrake(carLength, Geometry, american ? new AarControlValve() : new UicDistributor { Mode = mode }));
+            all.Add(new CarBrake(carLength, Geometry, valve != null ? valve() : american ? new AarControlValve() : new UicDistributor { Mode = mode }));
         foreach (var car in all)
             car.ChargeTo(Air.FromGaugeBar(charged ? 5 : 0));
         Engine.MainReservoir.Pressure = Air.FromAbsoluteBar(9);

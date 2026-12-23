@@ -29,6 +29,13 @@ namespace RealisticBrakes
         EmptyLoad,
     }
 
+    /// <summary>The unit the mod's text gives pressures in.</summary>
+    public enum PressureUnit
+    {
+        Bar,
+        Psi,
+    }
+
     // The settings, in the order the mod's window and the Comms Tablet show them: the brake model, the cab, the display,
     // and the keys last. Labels stay short; the rest is each one's tooltip. Moving a field doesn't break a saved
     // Settings.xml, which is read by name; renaming one does.
@@ -54,11 +61,14 @@ namespace RealisticBrakes
         // Synced in multiplayer whatever the build, so the session's packets read alike.
         public bool DirectAdmission = true;
 
-        [Draw("Freight cars' braking for their load", DrawType.ToggleGroup, InvisibleOn = "Equipment|European", Tooltip = "American and vacuum freight cars. Period (steam era): no empty/load valve;\nevery car brakes with its empty force, so loaded trains stop slower (use\nretainers on American grades). EmptyLoad (modern automatic): loaded cars brake\nwith their loaded force." + HostApplies)]
+        [Draw("Freight cars' braking for their load", DrawType.ToggleGroup, InvisibleOn = "Equipment|European", Tooltip = "American and vacuum freight cars only. Period (steam era): no empty/load valve;\nevery car brakes with its empty force, so loaded trains stop slower (use\nretainers on American grades). EmptyLoad (modern automatic): loaded cars brake\nwith their loaded force." + HostApplies)]
         public LoadBraking LoadBraking = LoadBraking.Period;
 
         [Draw("Freight cars brake with their own force", Tooltip = "Not their load's: a loaded car stops slower than an empty one, and each car's\nempty/loaded valve, set from its load, matters." + HostApplies)]
         public bool BrakeForceFromCar = true;
+
+        [Draw("Iron brake shoes grip harder as you slow", Tooltip = "Cast iron shoes: at 60 km/h and over they brake with three quarters of the usual\nforce, near a stop with over twice. Stops from about 50 km/h stay about as\nlong, faster ones take longer. Ease the brakes off as you slow, or the wheels can slide,\nengines' first and sooner in the wet. Hand brakes don't change." + HostApplies)]
+        public bool ShoeFriction;
 
         [Draw("Freight cars' G/P lever as they come into service", DrawType.ToggleGroup, Tooltip = "Passenger coaches and engines run in P." + HostApplies)]
         public BrakingMode FreightMode = BrakingMode.Goods;
@@ -68,9 +78,21 @@ namespace RealisticBrakes
         [Draw("Power cut by the brakes on diesels and electrics", Tooltip = "European engines lose power while the brake pipe is under 3.5 bar, American ones\nwhen their PC switch opens on an emergency. Power comes back once the pipe has\nrecharged and the throttle is closed.")]
         public bool TractionCut = true;
 
+        [Draw("Dynamic brake keeps the train brake off the engine", Tooltip = "While an engine's dynamic brake is on, the train brake doesn't apply that engine's\nown brakes, so the two don't slide its wheels. The independent still works, and\nan emergency applies everything. What was let off stays off until a release." + HostApplies)]
+        public bool DynamicInterlock = true;
+
+        [Draw("Cars have leaks and brake faults", Tooltip = "Every car's pipe leaks a little, some more. One car in a hundred has a cylinder\nthat doesn't hold air and doesn't brake, and one in a hundred can stick on\nuntil it's bled. A car keeps its faults. The brake test and \"Why won't it move?\"\nname such a car; cut it out by its lever and bleed it. Vacuum cars only leak." + HostApplies)]
+        public bool CarFaults;
+
+        [Draw("Air hoses can burst", Tooltip = "On the train you ride, about once in 100 km with 30 cars. The train goes into\nemergency: find the hose that's off, join it, and recharge.\nIn multiplayer, only on the host's train.")]
+        public bool HoseBursts;
+
         [Header("Cab")]
-        [Draw("Train brake handles gain notches", Tooltip = "Self-lapping handles gain a filling stroke past release (held 0.4 s; springs\nback when let go) and emergency past full service. Manual-lap handles (steam\nengines, DM3) gain release before running, and H-6 holding on American engines.\nTakes effect as a cab loads." + HostApplies)]
+        [Draw("Train brake handles gain notches", Tooltip = "Self-lapping handles gain a filling stroke past release (held 0.4 s; springs\nback when let go) and emergency past full service. Manual-lap handles (steam\nengines, DM3) gain release before running. The H-6 adds holding and a second service detent.\nTakes effect as a cab loads." + HostApplies)]
         public bool WidenTrainBrakeHandles = true;
+
+        [Draw("Spring return on H-6 release", Tooltip = "By default, release starts immediately and stays where you leave it.\nWith the spring on, hold for 0.4 seconds to start release. Let go to return\nto running. Applies when the cab loads with added train brake notches." + HostApplies)]
+        public bool H6ReleaseSpring;
 
         [Draw("Click the independent brake to bail off", Tooltip = "In VR, hold the lever and press the trigger. The engine's own brakes release\nfrom a train brake application; the train's stay on.")]
         public bool ClickToBailOff = true;
@@ -88,6 +110,9 @@ namespace RealisticBrakes
         [Draw("Power cut and restored notices", Tooltip = "A notice when the brakes cut a diesel's or electric's power (the brake pipe\nunder 3.5 bar, or the PC switch on an emergency) and when it comes back.\nOff, they go to the log only.")]
         public bool ShowPowerNotices = true;
 
+        [Draw("Pressures in", DrawType.ToggleGroup, Tooltip = "The unit in this mod's text: the brake handles' positions, the notices, and the\npressure overlay. The gauges in the cab keep their own faces.")]
+        public PressureUnit PressureUnit = PressureUnit.Bar;
+
         [Draw("Brake pressure overlay", Tooltip = "A box on the screen with each car's brake pressures, for the train you're on.")]
         public bool ShowOverlay;
 
@@ -97,6 +122,12 @@ namespace RealisticBrakes
 
         [Draw("Angleichen key (European brake valves)", Tooltip = "While held on the engine you're on, slowly raises the brake pipe to at most\n5.5 bar, to free brakes that stick at 5.0; let go, it comes down at 0.1 bar a\nminute. Unbound until you set it.")]
         public KeyBinding AdjustKey = new KeyBinding();
+
+        [Draw("\"Why won't it move?\" key", Tooltip = "Names what in the brakes holds the train you're on, the cars it's on, and what\nfrees them: hand brakes, a shut cock, a car still braked. Unbound until you set\nit. The key's answer shows even with the text by the crosshair off (not in VR).")]
+        public KeyBinding HeldKey = new KeyBinding();
+
+        [Draw("Brake test key", Tooltip = "On a standing train, starts a brake test: charge, apply, and release as the notice\nsays, and it tells you whether every car braked and let go, or which didn't.\nPress again to stop. Unbound until you set it (not in VR).")]
+        public KeyBinding TestKey = new KeyBinding();
 
 
         public override void Save(UnityModManager.ModEntry modEntry)
@@ -119,6 +150,7 @@ namespace RealisticBrakes
         /// <summary>Notes the equipment as loaded, so only a change of it re-reads the cars.</summary>
         public void AcceptLoaded()
         {
+            PressureText.Psi = PressureUnit == PressureUnit.Psi;
             drawnLevers = (Enabled, Equipment, ManualEmptyLoaded, BrakeForceFromCar);
             drawnModel = Sim.Net.ModelSettings.From(this);
         }
@@ -128,6 +160,7 @@ namespace RealisticBrakes
 
         public void OnChange()
         {
+            PressureText.Psi = PressureUnit == PressureUnit.Psi;
             if (Sim.Net.IsGuest)
             {
                 // Enforce host-owned model settings for the entire guest session (including edits from UMM or external UIs),
@@ -142,6 +175,9 @@ namespace RealisticBrakes
                 Sim.BrakeSets.Invalidate();
                 Sim.TractionCuts.Reset();
             }
+            // Turned off on Russian equipment too: the game's own brake reads II, the No. 254's released, as an application.
+            if (drawnModel.Enabled && drawnModel.Equipment == Equipment.Russian && !(Enabled && Equipment == Equipment.Russian) && !Sim.Net.IsGuest)
+                Controls.IndependentHandle.LeaveRussian();
             if (!Enabled || !TractionCut)
                 Sim.TractionCuts.ReleaseAll();
             var levers = (Enabled, Equipment, ManualEmptyLoaded, BrakeForceFromCar);

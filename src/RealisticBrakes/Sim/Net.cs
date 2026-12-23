@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using RealisticBrakes.Controls;
@@ -127,6 +128,37 @@ namespace RealisticBrakes.Sim
             finally
             {
                 applying = false;
+            }
+        }
+
+        /// <summary>
+        /// Whether a guest's <paramref name="action"/> is one a player's hand could make: a kind and a value this build
+        /// knows, on a car with that control. The host checks before it does the action and passes it on, as an unknown
+        /// lever read as the cut-out cock, and a caboose valve opened on any car (tracker #476). A lever of the other
+        /// equipment's valve is fine: it's kept for when the car is next rebuilt (<see cref="SetLever(TrainCar, CarLeverKind, int)"/>).
+        /// </summary>
+        public static bool Accepts(NetAction action)
+        {
+            var car = action.Car;
+            if (car == null)
+                return false;
+            switch (action.Kind)
+            {
+                case NetActionKind.Lever:
+                    return CarLever.Knows((CarLeverKind)action.Sub, action.Value);
+                case NetActionKind.BleedHold:
+                case NetActionKind.Adjust:
+                    return action.Value <= 1;
+                case NetActionKind.Bail:
+                    // The amount without a hold is the host's own wording of a late one, never a guest's.
+                    return action.Sub <= IndependentBailClick.BailLetGo;
+                case NetActionKind.HandleZone:
+                    return Enum.IsDefined(typeof(HandleZone), (int)action.Value) && (car.brakeSystem == null || car.brakeSystem.hasTrainBrake);
+                case NetActionKind.CabooseValve:
+                    return action.Value < Controls.CabooseValve.Notches
+                        && (car.carLivery == null || Controls.CabooseValve.Spindles.ContainsKey(car.carLivery.id));
+                default:
+                    return false;
             }
         }
 
@@ -339,6 +371,7 @@ namespace RealisticBrakes.Sim
                 bailHolders.Remove(car);
                 hostMirrors.Remove(car);
                 AdjustKey.Forget(car);
+                TractionCuts.Forget(car);
                 CabooseValve.Forget(car);
                 Link?.ForgetCar(car);
             }
@@ -413,10 +446,14 @@ namespace RealisticBrakes.Sim
             public BrakingMode FreightMode;
             public bool ManualEmptyLoaded;
             public bool WidenTrainBrakeHandles;
+            public bool H6ReleaseSpring;
             public LoadBraking LoadBraking;
             public bool DirectAdmission;
             public bool EveryEngineUsesSetting;
             public float ChargingPressure;
+            public bool ShoeFriction;
+            public bool DynamicInterlock;
+            public bool CarFaults;
 
             public static ModelSettings From(Settings s) => new ModelSettings
             {
@@ -426,10 +463,14 @@ namespace RealisticBrakes.Sim
                 FreightMode = s.FreightMode,
                 ManualEmptyLoaded = s.ManualEmptyLoaded,
                 WidenTrainBrakeHandles = s.WidenTrainBrakeHandles,
+                H6ReleaseSpring = s.H6ReleaseSpring,
                 LoadBraking = s.LoadBraking,
                 DirectAdmission = s.DirectAdmission,
                 EveryEngineUsesSetting = s.EveryEngineUsesSetting,
                 ChargingPressure = s.ChargingPressure,
+                ShoeFriction = s.ShoeFriction,
+                DynamicInterlock = s.DynamicInterlock,
+                CarFaults = s.CarFaults,
             };
 
             public void To(Settings s)
@@ -440,10 +481,14 @@ namespace RealisticBrakes.Sim
                 s.FreightMode = FreightMode;
                 s.ManualEmptyLoaded = ManualEmptyLoaded;
                 s.WidenTrainBrakeHandles = WidenTrainBrakeHandles;
+                s.H6ReleaseSpring = H6ReleaseSpring;
                 s.LoadBraking = LoadBraking;
                 s.DirectAdmission = DirectAdmission;
                 s.EveryEngineUsesSetting = EveryEngineUsesSetting;
                 s.ChargingPressure = ChargingPressure;
+                s.ShoeFriction = ShoeFriction;
+                s.DynamicInterlock = DynamicInterlock;
+                s.CarFaults = CarFaults;
             }
 
             // These settings are baked into each car's valves when the model is built.
@@ -453,8 +498,10 @@ namespace RealisticBrakes.Sim
 
             public bool SameAs(ModelSettings o) =>
                 Enabled == o.Enabled && Equipment == o.Equipment && BrakeForceFromCar == o.BrakeForceFromCar && FreightMode == o.FreightMode
-                && ManualEmptyLoaded == o.ManualEmptyLoaded && WidenTrainBrakeHandles == o.WidenTrainBrakeHandles && LoadBraking == o.LoadBraking
+                && ManualEmptyLoaded == o.ManualEmptyLoaded && WidenTrainBrakeHandles == o.WidenTrainBrakeHandles
+                && H6ReleaseSpring == o.H6ReleaseSpring && LoadBraking == o.LoadBraking
                 && DirectAdmission == o.DirectAdmission && EveryEngineUsesSetting == o.EveryEngineUsesSetting
+                && ShoeFriction == o.ShoeFriction && DynamicInterlock == o.DynamicInterlock && CarFaults == o.CarFaults
                 && Mathf.Abs(ChargingPressure - o.ChargingPressure) < 0.001f;
         }
 
@@ -477,6 +524,7 @@ namespace RealisticBrakes.Sim
             if (OwnSettings == null)
                 OwnSettings = mine;
             HostSettings = host;
+            Main.Mod?.Logger.Log($"Host brake equipment: {host.Equipment}, Every engine uses this equipment: {host.EveryEngineUsesSetting}");
             ApplySessionSettings(settings, host);
             var version = Main.Mod?.Info.Version;
             var flavorMismatch = !string.IsNullOrEmpty(hostFlavor) && hostFlavor != Main.BuildFlavor;
@@ -517,6 +565,9 @@ namespace RealisticBrakes.Sim
             settings.AcceptLoaded();
             if (rebuild)
             {
+                // The host's last pressures belong to the valves being replaced (tracker #476).
+                hostMirrors = new ConditionalWeakTable<TrainCar, BoxedMirror>();
+                BrakeSets.ClearHostMirrors();
                 BrakeSets.Invalidate();
                 TractionCuts.Reset();
             }

@@ -115,6 +115,9 @@ namespace RealisticBrakes.Sim
         // On a guest: per-holder graduated bail ordering, out-of-order brake mirror guard, and unresolved late-car state store.
         private readonly BailOrderTracker guestBailOrder = new BailOrderTracker();
         private readonly BrakeMirrorOrder mirrorOrder = new BrakeMirrorOrder();
+        // OnCarReady still delivers late cars after the initial polling window.
+        private readonly Dictionary<ushort, double> pollUntil = new Dictionary<ushort, double>();
+        private double nextPoll;
         private readonly PendingNetStateStore<ActionPacket> pendingStates = new PendingNetStateStore<ActionPacket>();
 
         // Remembered NetId<->TrainCar bindings so ForgetCar can still clear state even after Multiplayer removes its reverse lookup,
@@ -188,6 +191,7 @@ namespace RealisticBrakes.Sim
         private void ClearPerCarHostState(ushort netId)
         {
             pendingStates.ForgetCar(netId);
+            pollUntil.Remove(netId);
             guestBailOrder.ForgetCar(netId);
             hostBailOrder.ForgetCar(netId);
             lastMirrored.Remove(netId);
@@ -301,8 +305,15 @@ namespace RealisticBrakes.Sim
             CheckJoinTimeout();
             if (MultiplayerAPI.Server != null)
                 BroadcastBrakeMirrors();
-            else if (pendingStates.PendingCarCount > 0)
-                FlushPendingStates();
+            else if (pollUntil.Count > 0)
+            {
+                var now = Clock();
+                if (now >= nextPoll)
+                {
+                    nextPoll = now + 0.5;
+                    FlushPendingStates();
+                }
+            }
         }
 
         public void OnCarReady(TrainCar car)
@@ -409,6 +420,8 @@ namespace RealisticBrakes.Sim
         // A newer guest's reply after receiving JoinPacket with a build flavor: it has SettingsPacket registered.
         private void OnServerSettingsAck(SettingsPacket packet, IPlayer sender)
         {
+            if (packet == null || packet.Malformed)
+                return;
             if (sender == null)
                 return;
             if (TryRecordSettingsAckWithCaps(sender.PlayerId, packet?.SyncCaps ?? 0, out var catchUp))
@@ -448,6 +461,8 @@ namespace RealisticBrakes.Sim
             guestBailOrder.Clear();
             mirrorOrder.Clear();
             pendingStates.Clear();
+            pollUntil.Clear();
+            nextPoll = 0;
             knownNetIdByCar.Clear();
             knownCarByNetId.Clear();
             lastGuidByNetId.Clear();
@@ -475,6 +490,8 @@ namespace RealisticBrakes.Sim
             guestBailOrder.Clear();
             mirrorOrder.Clear();
             pendingStates.Clear();
+            pollUntil.Clear();
+            nextPoll = 0;
             knownNetIdByCar.Clear();
             knownCarByNetId.Clear();
             lastGuidByNetId.Clear();
@@ -506,8 +523,10 @@ namespace RealisticBrakes.Sim
         // A guest's action: done here, the physics' side, and sent to every guest in the host's order.
         internal void OnServerAction(ActionPacket packet, IPlayer sender)
         {
+            if (packet == null || packet.Malformed)
+                return;
             var server = MultiplayerAPI.Server;
-            if (server == null || packet == null || sender == null)
+            if (server == null || sender == null)
                 return;
             if (packet.Kind == (byte)NetActionKind.Bail)
             {
@@ -531,9 +550,10 @@ namespace RealisticBrakes.Sim
             if (!MatchesCarGuid(packet.CarGuid, car))
                 return false;
             TrackKnownCar(packet.NetId, car);
-            if (!FreshFromGuest(senderId, packet))
+            var action = new NetAction(car, (NetActionKind)packet.Kind, packet.Sub, packet.Value);
+            if (!Net.Accepts(action) || !FreshFromGuest(senderId, packet))
                 return false;
-            Net.Apply(new NetAction(car, (NetActionKind)packet.Kind, packet.Sub, packet.Value), senderId);
+            Net.Apply(action, senderId);
             relayed = new ActionPacket
             {
                 NetId = packet.NetId,
@@ -559,6 +579,8 @@ namespace RealisticBrakes.Sim
             if (!MatchesCarGuid(packet.CarGuid, car))
                 return false;
             TrackKnownCar(packet.NetId, car);
+            if (!Net.Accepts(new NetAction(car, NetActionKind.Bail, packet.Sub, packet.Value)))
+                return false;
             var decision = hostBailOrder.Classify(packet.NetId, senderId, packet.Sub, packet.Value, packet.Sequence,
                 IndependentBailClick.FullBail, IndependentBailClick.GraduatedBail, IndependentBailClick.BailLetGo, IndependentBailClick.GraduatedBailNoHold);
             if (decision == BailDecision.Drop)
@@ -584,7 +606,9 @@ namespace RealisticBrakes.Sim
         // A state the host settled (the host's own client has done it already), kept until the host's snapshot has come.
         private void OnClientAction(ActionPacket packet)
         {
-            if (MultiplayerAPI.Server != null || packet == null)
+            if (packet == null || packet.Malformed)
+                return;
+            if (MultiplayerAPI.Server != null)
                 return;
             NoteHostSeq(packet.Sequence);
             if (!joined)
@@ -604,6 +628,8 @@ namespace RealisticBrakes.Sim
         // Mid-session host model settings update, for a guest only.
         private void OnSettings(SettingsPacket packet)
         {
+            if (packet == null || packet.Malformed)
+                return;
             if (MultiplayerAPI.Server != null)
                 return;
             ApplyHostSettings(packet.Settings, packet.Version, packet.Flavor, packet.Sequence);
@@ -722,7 +748,8 @@ namespace RealisticBrakes.Sim
             {
                 if (!FreshFromHost(state, seq))
                     return;
-                pendingStates.Record(state.NetId, state.Kind, state.Sub, key.Item4, seq, CloneAction(state, seq));
+                if (pendingStates.Record(state.NetId, state.Kind, state.Sub, key.Item4, seq, CloneAction(state, seq)))
+                    pollUntil[state.NetId] = Clock() + 30;
             }
         }
 
@@ -730,6 +757,8 @@ namespace RealisticBrakes.Sim
         // then what was heard before it, in the host's order. A late snapshot arriving after timeout still applies host settings safely.
         internal void OnJoin(JoinPacket packet)
         {
+            if (packet == null || packet.Malformed)
+                return;
             if (MultiplayerAPI.Server != null || snapshotReceived)
                 return;
             snapshotReceived = true;
@@ -786,7 +815,8 @@ namespace RealisticBrakes.Sim
                         if (pair.Item1 == netId)
                             carAdjust.Add(pair.Item2);
                     ClearPendingHolders(netId, packet.Sequence, held, adjustHeld);
-                    pendingStates.RecordJoinClear(netId, packet.Sequence, carBleed, carAdjust);
+                    if (pendingStates.RecordJoinClear(netId, packet.Sequence, carBleed, carAdjust))
+                        pollUntil[netId] = Clock() + 30;
                     continue;
                 }
                 TrackKnownCar(netId, resolved.Car);
@@ -851,10 +881,15 @@ namespace RealisticBrakes.Sim
 
         internal void FlushPendingStates()
         {
-            if (pendingStates.PendingCarCount == 0)
-                return;
-            foreach (var netId in pendingStates.PendingNetIds())
+            var now = Clock();
+            foreach (var pair in pollUntil.ToList())
             {
+                var netId = pair.Key;
+                if (now > pair.Value)
+                {
+                    pollUntil.Remove(netId);
+                    continue;
+                }
                 var resolved = ResolveCar(netId);
                 if (resolved.Found && IsCarReady(resolved.Car))
                 {
@@ -868,6 +903,7 @@ namespace RealisticBrakes.Sim
         {
             if (!IsCarReady(car))
                 return;
+            pollUntil.Remove(netId);
             if (!pendingStates.TryTake(netId, out var entries, out var joinClear))
                 return;
             foreach (var entry in entries)
@@ -1070,7 +1106,21 @@ namespace RealisticBrakes.Sim
                 writer.Write(CarGuid.ToByteArray());
         }
 
+        public bool Malformed { get; private set; }
+
         public void Deserialize(BinaryReader reader)
+        {
+            Malformed = true;
+            try
+            {
+                ReadPayload(reader);
+                Malformed = false;
+            }
+            catch (IOException) { }
+            catch (FormatException) { }
+        }
+
+        private void ReadPayload(BinaryReader reader)
         {
             NetId = reader.ReadUInt16();
             Kind = reader.ReadByte();
@@ -1079,11 +1129,12 @@ namespace RealisticBrakes.Sim
             Player = reader.ReadByte();
             Sequence = reader.ReadUInt32();
             CarGuid = Guid.Empty;
-            if (reader.BaseStream.CanSeek && reader.BaseStream.Length - reader.BaseStream.Position >= 16)
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
             {
                 var bytes = reader.ReadBytes(16);
-                if (bytes.Length == 16)
-                    CarGuid = new Guid(bytes);
+                if (bytes.Length != 16)
+                    throw new EndOfStreamException();
+                CarGuid = new Guid(bytes);
             }
         }
     }
@@ -1187,9 +1238,27 @@ namespace RealisticBrakes.Sim
             writer.Write(Flavor ?? "");
             // After the flavor, so an older guest stops before it.
             writer.Write(Settings.ChargingPressure);
+            writer.Write(Settings.H6ReleaseSpring);
+            writer.Write(Settings.DynamicInterlock);
+            writer.Write(Settings.ShoeFriction);
+            writer.Write(Settings.CarFaults);
         }
 
+        public bool Malformed { get; private set; }
+
         public void Deserialize(BinaryReader reader)
+        {
+            Malformed = true;
+            try
+            {
+                ReadPayload(reader);
+                Malformed = false;
+            }
+            catch (IOException) { }
+            catch (FormatException) { }
+        }
+
+        private void ReadPayload(BinaryReader reader)
         {
             Version = reader.ReadString();
             Flavor = "";
@@ -1234,6 +1303,14 @@ namespace RealisticBrakes.Sim
                 Flavor = reader.ReadString();
             if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
                 Settings.ChargingPressure = reader.ReadSingle();
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
+                Settings.H6ReleaseSpring = reader.ReadBoolean();
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
+                Settings.DynamicInterlock = reader.ReadBoolean();
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
+                Settings.ShoeFriction = reader.ReadBoolean();
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
+                Settings.CarFaults = reader.ReadBoolean();
         }
     }
 
@@ -1278,9 +1355,27 @@ namespace RealisticBrakes.Sim
             writer.Write(Flavor ?? "");
             writer.Write(Settings.ChargingPressure);
             writer.Write(SyncCaps);
+            writer.Write(Settings.H6ReleaseSpring);
+            writer.Write(Settings.DynamicInterlock);
+            writer.Write(Settings.ShoeFriction);
+            writer.Write(Settings.CarFaults);
         }
 
+        public bool Malformed { get; private set; }
+
         public void Deserialize(BinaryReader reader)
+        {
+            Malformed = true;
+            try
+            {
+                ReadPayload(reader);
+                Malformed = false;
+            }
+            catch (IOException) { }
+            catch (FormatException) { }
+        }
+
+        private void ReadPayload(BinaryReader reader)
         {
             Version = reader.ReadString();
             Flavor = "";
@@ -1305,6 +1400,14 @@ namespace RealisticBrakes.Sim
                 Settings.ChargingPressure = reader.ReadSingle();
             if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
                 SyncCaps = reader.ReadByte();
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
+                Settings.H6ReleaseSpring = reader.ReadBoolean();
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
+                Settings.DynamicInterlock = reader.ReadBoolean();
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
+                Settings.ShoeFriction = reader.ReadBoolean();
+            if (reader.BaseStream.CanSeek && reader.BaseStream.Position < reader.BaseStream.Length)
+                Settings.CarFaults = reader.ReadBoolean();
         }
     }
 

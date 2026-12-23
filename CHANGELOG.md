@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.6.9 (2026-12-23)
+
+- Assign keys to run a brake test or ask "Why won't it move?" Both identify
+  the cars that need attention. The Pocket-Book now covers stuck brakes.
+- Dynamic braking keeps the train brake off the engine by default. The
+  independent and emergency still work.
+- Optional settings add cast iron shoes that grip harder as you slow,
+  leaks, sticking valves and burst hoses. All are off by default.
+- Choose bar or psi for brake text and notices. Cab gauges stay as built.
+- American steam engines have an extra step before emergency and an
+  optional spring return from release.
+- Empty European and American freight cars respond better to a light set.
+  European brakes release correctly after an overcharge, a reload or a long lap.
+- Fixed a crash when moving a combined throttle and dynamic brake handle
+  after a power cut. A pause no longer resets an American engine's power cut.
+- The Tank Car Aux Tender has its own brakes and levers. Respawned unique
+  cars keep their settings.
+- Fixed excess pressure on isolated European engines, steam braking with
+  a cold boiler and steam loss through cut-out vacuum ejectors.
+- Fixed the gauge hand, saved handle position and bail instructions on
+  Russian diesels. Switching equipment clears the independent.
+- Multiplayer guests see corrected pressures, angle cock vents and vacuum
+  brake handle positions after equipment changes.
+
 ## 1.6.8 (2026-12-16)
 
 - Fixed: after the game's HUD lost track of an engine, moving the brake

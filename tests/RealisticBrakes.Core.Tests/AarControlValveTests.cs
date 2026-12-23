@@ -184,6 +184,16 @@ public class AarControlValveTests
     }
 
     [Fact]
+    public void AnEmptyHopperBrakesOnALightApplication()
+    {
+        var (empty, pipe) = Charged();
+        empty.SetEmptyCylinder(new BrakeRigging(24000, 86000).EmptyCylinder);
+        empty.Load = LoadSetting.Empty;
+        Reduce(empty, pipe, 4.7, 30);
+        Assert.True(empty.Cylinder.GaugeBar > 0.5, $"Empty cylinder at {empty.Cylinder.GaugeBar:F3} bar");
+    }
+
+    [Fact]
     public void TheEmptySettingGivesItsCylinderAtFullServiceAndHoldsAnEmergencyToIt()
     {
         // A hopper's empty setting: the game's braking factor of 24/86, 1.34 bar.

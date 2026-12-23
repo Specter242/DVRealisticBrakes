@@ -8,6 +8,13 @@ namespace RealisticBrakes.Core.Tests;
 /// </summary>
 public class TenderRoleTests
 {
+    [Theory]
+    [InlineData("Aux_Tender", true)]
+    [InlineData("LocoS282B", false)]
+    [InlineData("LLAuxTender", false)]
+    public void OnlyTheDedicatedWaterCarBypassesEngineFollowing(string typeId, bool alwaysCar) =>
+        Assert.Equal(alwaysCar, TenderRole.AlwaysBrakesAsCar(typeId));
+
     [Fact]
     public void AnEnginesOwnTenderFollowsItsEngine() => Assert.True(TenderRole.FollowsEngine(frontCoupled: true, frontIsEngine: true));
 

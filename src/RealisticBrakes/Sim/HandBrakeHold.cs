@@ -195,7 +195,7 @@ namespace RealisticBrakes.Sim
                 // The same force at the new factor; none for an unbraked car frozen. Not where another mod keeps the force.
                 if (!ForceKeptByOtherMod(car))
                 {
-                    var basePerKg = air.Rigging != null ? air.RiggedPerKg : StockPerKg(car);
+                    var basePerKg = air.HasOwnForce ? air.RiggedPerKg : StockPerKg(car);
                     foreach (var bogie in car.Bogies)
                         if (bogie != null)
                             bogie.maxBrakingForcePerKg = basePerKg * Mathf.Max(0f, target) / factor;
@@ -325,7 +325,7 @@ namespace RealisticBrakes.Sim
         private static UnityModManager.ModEntry wardaleBrakes;
         private static bool lookedForWardaleBrakes;
 
-        private static bool ForceKeptByOtherMod(TrainCar car)
+        internal static bool ForceKeptByOtherMod(TrainCar car)
         {
             if (!lookedForWardaleBrakes)
             {
@@ -401,10 +401,10 @@ namespace RealisticBrakes.Sim
         private static bool Joins(Coupler coupler, TrainCar other) =>
             coupler != null && coupler.coupledTo != null && coupler.coupledTo.train == other;
 
-        // The car's force per kg before the freeze's scaling: the rigging's as set this frame, or the game's own.
+        // The car's force per kg before the freeze's scaling: the rigging's or the shoes' as set this frame, or the game's own.
         private static float BasePerKg(TrainCar car)
         {
-            if (BrakeSets.TryGet(car.brakeSystem, out var air) && air.Rigging != null)
+            if (BrakeSets.TryGet(car.brakeSystem, out var air) && air.HasOwnForce)
                 return air.RiggedPerKg;
             return StockPerKg(car);
         }
@@ -420,7 +420,7 @@ namespace RealisticBrakes.Sim
             var brakes = car.brakeSystem;
             CarAir air = null;
             var hasAir = brakes != null && BrakeSets.TryGet(brakes, out air);
-            var perKg = Main.Active && hasAir && air.Rigging != null ? air.RiggedPerKg : StockPerKg(car);
+            var perKg = Main.Active && hasAir && air.HasOwnForce ? air.RiggedPerKg : StockPerKg(car);
             if (!ForceKeptByOtherMod(car))
             {
                 foreach (var bogie in car.Bogies)

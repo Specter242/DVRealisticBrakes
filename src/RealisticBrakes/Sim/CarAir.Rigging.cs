@@ -49,9 +49,16 @@ namespace RealisticBrakes.Sim
         private double lastRiggingCylinder = double.NaN;
         private LoadSetting lastRiggingLoad;
         private float lastWrittenPerKg = float.NaN;
+        private float lastRiggingFriction = float.NaN;
 
-        /// <summary>The freight car's force per kg as its rigging set it this frame, before the hold's scaling (<see cref="HandBrakeHold"/>).</summary>
+        // Whether ApplyShoes, not the rigging, sets this car's force per kg.
+        private bool shoesOn;
+
+        /// <summary>The car's force per kg as its rigging or its shoes set it this frame, before the hold's scaling (<see cref="HandBrakeHold"/>).</summary>
         public float RiggedPerKg { get; private set; }
+
+        /// <summary>Whether <see cref="RiggedPerKg"/> is this car's force; the game's own is otherwise.</summary>
+        public bool HasOwnForce { get; private set; }
 
         /// <summary>Notes that something outside <see cref="ApplyRigging"/> (such as <see cref="HandBrakeHold"/>) wrote the bogies' force per kg, so the next tick writes it back.</summary>
         public void MarkRiggingDirty() => riggingDirty = true;
@@ -70,10 +77,24 @@ namespace RealisticBrakes.Sim
  private bool ApplyRigging()
         {
             var valve = Brake.Valve;
-            if (Rigging == null || valve == null || Car == null)
+            if (Car == null)
                 return false;
+            if (Rigging == null || valve == null)
+            {
+                ApplyShoes();
+                return false;
+            }
             var stockPerKg = Car.carLivery.parentType.brakes.MaxBrakingForcePerBogie * StockForcePerKg;
             var brakeForceFromCar = Main.Settings.BrakeForceFromCar;
+            if (!brakeForceFromCar && Main.Settings.ShoeFriction)
+            {
+                var setting = valve.Load;
+                valve.Load = LoadSetting.Loaded;
+                lastBrakeForceFromCar = false;
+                ApplyShoes();
+                return setting != LoadSetting.Loaded;
+            }
+            shoesOn = false;
             if (!brakeForceFromCar)
             {
                 if (!riggingDirty && !forceOverridden && !lastBrakeForceFromCar
@@ -98,6 +119,7 @@ namespace RealisticBrakes.Sim
             var manualEmptyLoaded = Main.Settings.ManualEmptyLoaded;
             var handbrake = OtherHandBrake.Scaled(System.handbrakePosition);
             var cylinder = Brake.CylinderGauge;
+            var friction = ShoeFactor(cylinder);
             var before = valve.Load;
             if (!riggingDirty && forceOverridden
                 && lastBrakeForceFromCar
@@ -107,6 +129,7 @@ namespace RealisticBrakes.Sim
                 && lastRiggingMass == mass
                 && lastRiggingHandbrake == handbrake
                 && lastRiggingCylinder == cylinder
+                && lastRiggingFriction == friction
                 && lastRiggingLoad == before)
             {
                 var bogiesMatch = true;
@@ -133,13 +156,14 @@ namespace RealisticBrakes.Sim
             var period = (Brake.ControlValve != null || Brake.VacuumCylinder != null) && loadBraking == LoadBraking.Period;
             if (period)
                 valve.Load = LoadSetting.Loaded;
-            else if (!(manualEmptyLoaded && Brake.Distributor != null))
-                valve.Load = Rigging.SettingFor(mass);
+            else if (!(manualEmptyLoaded && Brake.Distributor != null && !Brake.Distributor.Spec.HasMedium))
+                valve.Load = SettingFor(Rigging, Brake, mass);
 
             var multiplier = (float)Rigging.ForceMultiplier(BrakeRigging.StockBrakingFactor(cylinder), handbrake, mass,
-                period ? Rigging.PeriodLeverage : 1, HandBrakeForceShare);
+                (period ? Rigging.PeriodLeverage : 1) * friction, HandBrakeForceShare);
             var perKg = stockPerKg * multiplier;
             RiggedPerKg = perKg;
+            HasOwnForce = true;
             foreach (var bogie in Car.Bogies)
                 if (bogie != null)
                     bogie.maxBrakingForcePerKg = perKg;
@@ -151,10 +175,61 @@ namespace RealisticBrakes.Sim
             lastRiggingMass = mass;
             lastRiggingHandbrake = handbrake;
             lastRiggingCylinder = cylinder;
+            lastRiggingFriction = friction;
             lastRiggingLoad = valve.Load;
             lastWrittenPerKg = perKg;
             riggingDirty = false;
             return before != valve.Load;
+        }
+
+        // What the shoes' friction multiplies the cylinder's force by now (Core.ShoeFriction): 1 with the setting off, no
+        // air in the cylinder, or off the track.
+        private float ShoeFactor(double cylinder)
+        {
+            if (!Main.Settings.ShoeFriction || Car.derailed || Car.rb == null || BrakeRigging.StockBrakingFactor(cylinder) <= 0)
+                return 1f;
+            return (float)ShoeFriction.Factor(Car.rb.velocity.magnitude, Car.adhesionController != null ? Car.adhesionController.wheelSlide : 0f);
+        }
+
+        // The shoes' friction on a car whose force is otherwise the game's: an engine, a tender, a coach, or any car with
+        // BrakeForceFromCar off. The hand brake keeps the game's force. A force another mod set is left as it is.
+        private void ApplyShoes()
+        {
+            if (!Main.Settings.ShoeFriction || HandBrakeHold.ForceKeptByOtherMod(Car))
+            {
+                if (shoesOn)
+                    RestoreForce();
+                return;
+            }
+            var stockPerKg = Car.carLivery.parentType.brakes.MaxBrakingForcePerBogie * StockForcePerKg;
+            // What the bogies hold if nobody else has written it: the game's force, or what was written here last.
+            var ours = shoesOn && !riggingDirty ? lastWrittenPerKg : forceOverridden ? float.NaN : stockPerKg;
+            if (HoldStamp == 0 && !float.IsNaN(ours))
+                foreach (var bogie in Car.Bogies)
+                    if (bogie != null && Mathf.Abs(bogie.maxBrakingForcePerKg - ours) > stockPerKg * 0.001f)
+                    {
+                        // The other bogie may still hold what was written here: nothing would take it back later.
+                        foreach (var own in Car.Bogies)
+                            if (own != null && Mathf.Abs(own.maxBrakingForcePerKg - ours) <= stockPerKg * 0.001f)
+                                own.maxBrakingForcePerKg = stockPerKg;
+                        shoesOn = false;
+                        HasOwnForce = false;
+                        forceOverridden = false;
+                        return;
+                    }
+            // A tender or slug brakes by the cylinder the game copies from its engine.
+            var cylinder = CopiesItsEngine ? GaugeBar(BrakePart.BrakeCylinder) * Air.Bar : Brake.CylinderGauge;
+            var perKg = stockPerKg * (float)ShoeFriction.ForceMultiplier(BrakeRigging.StockBrakingFactor(cylinder),
+                OtherHandBrake.Scaled(System.handbrakePosition), ShoeFactor(cylinder));
+            RiggedPerKg = perKg;
+            shoesOn = true;
+            HasOwnForce = true;
+            forceOverridden = true;
+            riggingDirty = false;
+            lastWrittenPerKg = perKg;
+            foreach (var bogie in Car.Bogies)
+                if (bogie != null && bogie.maxBrakingForcePerKg != perKg)
+                    bogie.maxBrakingForcePerKg = perKg;
         }
 
         /// <summary>
@@ -173,6 +248,8 @@ namespace RealisticBrakes.Sim
         public void RestoreForce()
         {
             riggingDirty = true;
+            shoesOn = false;
+            HasOwnForce = false;
             if (!forceOverridden || Car == null)
                 return;
             var stockPerKg = Car.carLivery.parentType.brakes.MaxBrakingForcePerBogie * StockForcePerKg;

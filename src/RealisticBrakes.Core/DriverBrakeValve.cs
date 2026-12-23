@@ -388,6 +388,30 @@ namespace RealisticBrakes.Core
         public void RestoreOvercharge(double overcharge) =>
             OverchargeLeft = Math.Max(0, Math.Min(Math.Max(spec.Overcharge, spec.LetsDownRelease || spec.StrokeLetDown > 0 ? spec.FillLimit : 0), overcharge));
 
+        /// <summary>How long the overcharge's let-down has waited in running for the train's release, s; NaN while it isn't waiting.</summary>
+        public double ReleaseHeldFor => releaseHeldFor;
+
+        /// <summary>Whether the overcharge standing is a filling stroke's surge, let down fast.</summary>
+        public bool Surging => surging;
+
+        /// <summary>
+        /// Whether the valve last worked was applying: cut out since, with its handle moved to running, its let-down waits
+        /// for the train's release once it is cut in again.
+        /// </summary>
+        public bool WasApplying => wasApplying;
+
+        /// <summary>
+        /// Sets where the overcharge's let-down stood, as saved, after <see cref="RestoreOvercharge"/>. Without it a train
+        /// saved as it released lost the wait, and its overcharged cars dragged (tracker #474).
+        /// </summary>
+        public void RestoreLetDown(double heldFor, bool surge, bool applying = false)
+        {
+            var letsDown = spec.StrokeLetDown > 0 && OverchargeLeft > 0;
+            releaseHeldFor = letsDown && heldFor >= 0 && !double.IsInfinity(heldFor) ? heldFor : double.NaN;
+            surging = letsDown && surge;
+            wasApplying = applying;
+        }
+
  public void TakeOver(double pipe)
         {
             ChargeTo(pipe);
@@ -422,7 +446,10 @@ namespace RealisticBrakes.Core
             wasApplying = applying;
             if (!double.IsNaN(releaseHeldFor))
             {
-                releaseHeldFor += dt;
+                // Only running lets the overcharge down, so only there does the wait for the train's release run out: counted
+                // in lap, a brake held for ten minutes used it up, and its release left the cars dragging (tracker #474).
+                if (Position == DriverValvePosition.Running || Position == DriverValvePosition.Holding)
+                    releaseHeldFor += dt;
                 var back = pipe.Pressure >= running + OverchargeLeft - spec.ReleaseHoldBand
                     && er.Pressure >= running + OverchargeLeft - spec.ReleaseHoldBand;
                 if (applying || back || OverchargeLeft <= 0 || releaseHeldFor > spec.ReleaseHoldLimit)

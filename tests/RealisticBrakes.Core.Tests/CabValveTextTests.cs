@@ -184,4 +184,26 @@ public class CabValveTextTests
         Assert.Matches(@"^Independent brake: released; train brake on the engine 3\.\d bar \(click to bail off\)$",
             CabValveText.Independent(american.Engine, true));
     }
+
+    [Fact]
+    public void TheNo254SaysToBailInItsFirstPosition()
+    {
+        var rig = new Rig(5, engine: LocomotiveBrakeSpec.Russian254(), driver: DriverBrakeValveSpec.Russian394());
+        rig.Valve.Position = DriverValvePosition.Apply;
+        rig.Run(6);
+        rig.Valve.Position = DriverValvePosition.Lap;
+        rig.Run(15);
+        Assert.EndsWith("(hold the handle in I to bail off)", CabValveText.Independent(rig.Engine, true, releaseNotch: true));
+        Assert.EndsWith("(click to bail off, hold to graduate)", CabValveText.Independent(rig.Engine, true));
+    }
+
+    [Theory]
+    [InlineData(0.0, false)]
+    [InlineData(0.2, true)]
+    [InlineData(0.24, true)]
+    [InlineData(0.295, false)] // A smooth handle here already brakes the engine at 0.55 bar.
+    [InlineData(0.4, false)]
+    [InlineData(1.0, false)]
+    public void TheNo254StandsReleasedInItsSecondPositionOnly(double handle, bool released) =>
+        Assert.Equal(released, LocomotiveBrakeSpec.Matrosov254Released(handle));
 }

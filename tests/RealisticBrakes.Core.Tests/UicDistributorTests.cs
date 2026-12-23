@@ -323,21 +323,32 @@ public class UicDistributorTests
         valve.Isolated = true;
         Hold(valve, pipe, 5, () => false, 30);
         Assert.True(Air.ToGaugeBar(valve.Cylinder.Pressure) > 1.5, $"cylinder {Air.ToGaugeBar(valve.Cylinder.Pressure):F2} bar");
-        Hold(valve, pipe, 5, () => false, 90);
+        // Regression readings from the boxcar check, not UIC release times. The dump starts at cut-out.
+        Assert.InRange(valve.AuxiliaryReservoir.GaugeBar, 1.0, 1.1);
+        var dump = 30 + Hold(valve, pipe, 5, () => valve.AuxiliaryReservoir.GaugeBar < 0.3, 30);
+        Assert.InRange(dump, 42, 44);
+        Hold(valve, pipe, 5, () => false, 90 - dump);
         Assert.InRange(Air.ToGaugeBar(valve.AuxiliaryReservoir.Pressure), -0.01, 0.05);
         Assert.True(valve.IsolatedHolding);
         Hold(valve, pipe, 5, () => false, 300);
         Assert.True(Air.ToGaugeBar(valve.Cylinder.Pressure) > 1.5, "it holds until the release is pulled");
     }
 
-    [Fact]
-    public void PullingTheReleaseOnACutOutCarVentsItAndItStaysReleased()
+    [Theory]
+    [InlineData(30)]
+    [InlineData(90)]
+    public void PullingTheReleaseOnACutOutCarVentsItAndItStaysReleased(double pullAfter)
     {
         var (valve, pipe) = Charged();
         valve.Isolated = true;
-        Hold(valve, pipe, 5, () => false, 30);
+        Hold(valve, pipe, 5, () => false, pullAfter);
+        Assert.InRange(valve.Cylinder.GaugeBar, 2.4, 2.45);
         valve.PullRelease();
-        Assert.True(Hold(valve, pipe, 5, () => Air.ToGaugeBar(valve.Cylinder.Pressure) < 0.05, 60) < 60);
+        Hold(valve, pipe, 5, () => false, 30);
+        Assert.InRange(valve.AuxiliaryReservoir.GaugeBar, 0, 0.05);
+        Assert.InRange(valve.Cylinder.GaugeBar, 0.3, 0.4);
+        var vent = 30 + Hold(valve, pipe, 5, () => valve.Cylinder.GaugeBar < 0.05 && valve.ControlReservoir.GaugeBar < 0.1, 30);
+        Assert.InRange(vent, 41, 43);
         Assert.False(valve.IsolatedHolding);
         Assert.True(valve.ReleaseValveOpen, "the pull is kept while cut out, so a save keeps it");
         Hold(valve, pipe, 5, () => false, 120);

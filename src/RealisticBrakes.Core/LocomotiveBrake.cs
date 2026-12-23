@@ -179,6 +179,11 @@ namespace RealisticBrakes.Core
         /// <summary>Whether a No. 254 handle at <paramref name="handle"/>, 0 to 1 over its six notches, stands in I, bail-off.</summary>
         public static bool Matrosov254InBailOff(double handle) => handle < 0.1;
 
+        /// <summary>Whether a No. 254 handle at <paramref name="handle"/>, 0 to 1 over its six notches, stands in II, released.</summary>
+        /// <remarks>Or so little past it that the blocks don't press: a smooth lever or an outside controller stands between notches.</remarks>
+        public static bool Matrosov254Released(double handle) =>
+            !Matrosov254InBailOff(handle) && handle < 0.3 && Russian254().IndependentFor(Matrosov254Travel(handle)) < BrakeRigging.StockTakeUp;
+
         /// <summary>
         /// The No. 254's travel for <see cref="IndependentFor"/>, 0 in II to 1 in VI, from its handle at
         /// <paramref name="handle"/>, 0 to 1 over its six notches (I at 0, II at 0.2, VI at 1); I reads as II.
@@ -278,6 +283,38 @@ namespace RealisticBrakes.Core
 
         /// <summary>The automatic application bailed off, gauge Pa.</summary>
         public double BailedOff { get; set; }
+
+ public bool DynamicInterlock { get; set; }
+
+        /// <summary>
+        /// How much of <see cref="BailedOff"/> the interlock let off, gauge Pa, rather than a hand. An emergency gives that
+        /// much back, even with the dynamic brake let go since, and leaves a hand's bail alone. Set after BailedOff.
+        /// </summary>
+        public double InterlockBailed
+        {
+            get => Math.Min(interlockBailed, BailedOff);
+            set => interlockBailed = Math.Max(0, value);
+        }
+
+        private double interlockBailed;
+
+        private void StepInterlock(Chamber pipe)
+        {
+            var emergency = (DriverValve != null && DriverValve.CutIn && DriverValve.Position == DriverValvePosition.Emergency)
+                || (Distributor.Applied && Distributor.ControlReservoir.Pressure - pipe.Pressure > spec.EmergencyReduction);
+            var let = InterlockBailed;
+            if (emergency)
+            {
+                BailedOff -= let;
+                let = 0;
+            }
+            else if (DynamicInterlock && StandingAutomatic > BailedOff)
+            {
+                let += StandingAutomatic - BailedOff;
+                BailedOff = StandingAutomatic;
+            }
+            interlockBailed = let;
+        }
 
  public double HeldAutomatic { get; set; }
 
@@ -475,13 +512,16 @@ namespace RealisticBrakes.Core
                 // it's no longer held in release (Wood p. 120): a bail lasts only while the lever is held.
                 if (own && bailing <= 0)
                     BailedOff = 0;
+                StepInterlock(pipe);
                 BailedOff = Math.Max(0, Math.Min(BailedOff, HeldAutomatic));
                 automatic = Math.Max(0, HeldAutomatic - BailedOff);
             }
             else
             {
+                StepInterlock(pipe);
                 BailedOff = Math.Max(0, Math.Min(BailedOff, Distributor.Applied ? Math.Max(Distributor.TargetCylinder, pilot) : pilot));
-                automatic = Math.Max(0, pilot - BailedOff);
+                // The isolated control reservoir can equalize above the relay's full service limit.
+                automatic = Math.Max(0, (Distributor.Isolated ? Math.Min(pilot, Distributor.FullServiceCylinder) : pilot) - BailedOff);
             }
             // On any engine the independent counts as held in release only for a moment after its last bail.
             bailing = Math.Max(0, bailing - dt);

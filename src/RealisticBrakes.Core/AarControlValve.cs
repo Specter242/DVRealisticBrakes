@@ -268,15 +268,15 @@ namespace RealisticBrakes.Core
         /// quick-service jump too, and adds cylinder volume: in service the
         /// cylinder rises by the reservoir's fall, 1.5 bar at full service,
         /// times the reservoir's volume over the cylinder's. The quick-service
-        /// air comes in as the reservoir's does, and adds about half its jump
+        /// air comes in as the reservoir's does, and adds about a quarter of its jump
         /// (set by the tests). An emergency on empty is held to the same
         /// share of the loaded emergency.
         /// </summary>
         public void SetEmptyCylinder(double cylinder)
         {
             emptyRatio = Math.Max(0.05, Math.Min(1, cylinder / FullServiceCylinder));
-            var quick = spec.QuickServiceCylinder * emptyRatio;
-            var risen = Math.Max(0.05 * Air.Bar, cylinder - quick / 2);
+            var quick = EmptyQuickService;
+            var risen = Math.Max(0.05 * Air.Bar, cylinder - quick / 4);
             var total = FullServiceReduction * spec.AuxiliaryReservoirVolume / risen;
             emptyVolume = Math.Max(0, total - spec.CylinderVolume);
             if (load == LoadSetting.Empty)
@@ -301,6 +301,18 @@ namespace RealisticBrakes.Core
 
         /// <summary>The pipe reduction of full service, Pa: 1.5 bar.</summary>
         private const double FullServiceReduction = 1.5 * Air.Bar;
+
+        private double EmptyQuickService
+        {
+            get
+            {
+                var full = FullServiceCylinder;
+                var takeUp = Math.Min(BrakeRigging.StockTakeUp, full * emptyRatio);
+                if (spec.QuickServiceCylinder <= takeUp || full <= takeUp)
+                    return spec.QuickServiceCylinder;
+                return takeUp + (spec.QuickServiceCylinder - takeUp) * (full * emptyRatio - takeUp) / (full - takeUp);
+            }
+        }
 
         // The empty setting's share of loaded cylinder pressure.
         private double emptyRatio = 1;
@@ -379,12 +391,25 @@ namespace RealisticBrakes.Core
         /// </summary>
         public void PullRelease()
         {
+            Pulls++;
             if (Applied)
                 CylinderReleaseOpen = true;
         }
 
+        /// <inheritdoc/>
+        public int Pulls { get; private set; }
+
         /// <summary>The bleed rod held (a long pull): the auxiliary and emergency reservoirs drain too, taking the car off air.</summary>
         public bool ReleaseHeld { get; set; }
+
+        /// <summary>
+        /// Whether the valve sticks applied (<see cref="CarFaults"/>): the pipe frees it only by rising well over the auxiliary
+        /// reservoir, as after a heavy reduction. After a light one it stays on until it's bled.
+        /// </summary>
+        public bool Sticks { get; set; }
+
+        // How far over its auxiliary reservoir the pipe frees a valve that sticks, Pa.
+        private const double StickingRise = 0.8 * Air.Bar;
 
         /// <inheritdoc/>
         public double IndependentCylinder { get; set; }
@@ -484,7 +509,9 @@ namespace RealisticBrakes.Core
             var bledRecharged = CylinderReleaseOpen
                 && pipe.Pressure - bledPipeMin > spec.ReleaseThreshold
                 && lead <= spec.RestoredBand;
-            if (Applied && (-lead > spec.ReleaseThreshold || (restored && !Emergency) || bledRecharged))
+            // One that sticks is free once it's bled.
+            var stuck = Sticks && !CylinderReleaseOpen;
+            if (Applied && (-lead > (stuck ? StickingRise : spec.ReleaseThreshold) || (restored && !Emergency && !stuck) || bledRecharged))
                 Release();
             else if (!Applied && lead > spec.ApplyThreshold)
             {
@@ -532,7 +559,7 @@ namespace RealisticBrakes.Core
                 if (!quickServiceDone)
                 {
                     // Quick service: pipe air into the cylinder up to the limiting valve's pressure, a sharp local drop that carries the application on.
-                    var limit = spec.QuickServiceCylinder * (load == LoadSetting.Empty ? emptyRatio : 1);
+                    var limit = load == LoadSetting.Empty ? EmptyQuickService : spec.QuickServiceCylinder;
                     FillFlow += spec.QuickServicePort.PassOneWay(pipe, Cylinder, dt, Air.Atmosphere + limit) / dt;
                     if (Cylinder.Pressure >= Air.Atmosphere + limit - 1)
                         quickServiceDone = true;

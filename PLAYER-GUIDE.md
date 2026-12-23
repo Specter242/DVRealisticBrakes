@@ -21,8 +21,9 @@ vacuum brake instead.
 - **The other diesels' handle:** the stock one stops at full service. Here it has
   emergency, and a filling stroke past release.
 - **Car equipment:** stock cars have one kind of valve and nothing to set.
-  Here they're European (G/P) or American (retainers, emergency
-  reservoirs), with a lever row beside each bleed handle.
+  Here they're European (G/P) or American (retainers and emergency
+  reservoirs), with a lever row beside
+  each bleed handle.
 - **The bleed handle:** the stock one empties the cylinder at once. Here it
   works the car's release valve and keeps its air.
 - **Hand brakes:** a stock hand brake is a full application and can hold a
@@ -85,10 +86,13 @@ while they recharge.
   American custom engines) have the E-T: the H-6 brake valve and the S-6
   independent. On European equipment their independent is self-lapping.
   - **Release**, one notch before running, is new. It feeds the main
-    reservoir straight into the pipe to release a long train quickly. It
-    stays where you leave it, as on the real valve. Left there, it
-    overcharges the train, and running then lets the extra pressure down
-    over a few minutes.
+    reservoir straight into the pipe to release a long train quickly.
+    By default, charging starts immediately and the handle stays in release
+    until you move it. Bring it back to running before the train overcharges.
+    Running lets any extra pressure down over a few minutes.
+    On the **H-6**, you can turn on **Spring return on H-6 release** under
+    **Cab**. Then hold release for 0.4 seconds to start charging and let go
+    to return to running.
   - In **service** the equalizing reservoir comes down while you hold the
     handle there. Move to **lap** when it reaches the reduction you want,
     and the pipe follows and holds.
@@ -101,8 +105,12 @@ while they recharge.
     train brake lets go only in running, all at once. Service brings the
     pipe down about 0.35 bar every 2 seconds, and in lap or service the
     valve doesn't make up leaks, so a leaky train keeps braking harder.
-  - A handle left in release, holding, or emergency stays there through a
-    save. A remote or a driver mod that applies the brakes takes it out.
+  - The **H-6** has two service detents at the same rate. If you go one
+    click too far, you're still in service. The next click puts the train
+    in **emergency** immediately and the handle stays there. You can also
+    move the handle straight to the end stop.
+  - Holding, emergency, and release survive a save. With the H-6 spring
+    enabled, a handle saved in release loads in running.
   - The **main reservoir gauge** now has two hands: red for the main
     reservoir, blue for the equalizing reservoir (ER). On the game's own
     engines it and the pipe and cylinder gauge are labeled. A custom
@@ -199,8 +207,16 @@ stop the train:
 
 ## Brakes won't release?
 
-Check these first, or turn on the **Brake pressure overlay** in the settings
-to see each car's pressures and flags (`HB`, `CUT OUT`, `VALVE OUT`,
+Set the **"Why won't it move?" key** in the settings and press it on the
+train: it names what in the brakes holds it, the cars, and what frees them.
+Without the key, a notice gives the first cause once you've had the throttle
+over a fifth open at a stand for 10 seconds, in gear. It leaves out what you
+know of: your own engine's independent, and a release still under way. It
+shows with **Brake handle positions by the crosshair** on, and at most every
+2 minutes.
+
+The usual causes are below. The **Brake pressure overlay** in the settings
+shows each car's pressures and flags (`HB`, `CUT OUT`, `VALVE OUT`,
 `HOSE OFF`, `COCK SHUT`, `CABOOSE VALVE OPEN`):
 
 - **Still charging or releasing:** long trains take real time. A freshly
@@ -270,8 +286,12 @@ kinds work off the same 5 bar pipe.
     in an emergency or to the bleed rod.
   - Holding the steam engines' handle in release overcharges the cars'
     reservoirs. Back in running, the extra pressure bleeds away over up to
-    ten minutes, and the brakes stay off. Brake in that time and the
-    application comes on harder than usual.
+    ten minutes. Brake in that time and the application comes on harder
+    than usual.
+  - With 15 cars or more, hold release for about 15 seconds, then go to
+    running. Held much longer, it overcharges the cars near the engine, and
+    some of them brake again in running and drag. A second short release, 2
+    or 3 seconds, lets them go.
   - On a long train the cars near the engine let off more slowly and
     recharge more slowly, so the whole train releases at about the same
     time.
@@ -324,7 +344,7 @@ The Air-Brake Pocket-Book's chapter 7 has the whole of it.
 
 Choose **Russian** as the brake equipment and every engine gets the
 Matrosov No. 394 driver's brake valve and the No. 254 independent. The cars
-keep European distributors for now.
+keep European distributors.
 
 - **Train brake (No. 394):** I, release and charging: main reservoir air
   straight into the pipe, so go back to II soon or the train overcharges;
@@ -376,19 +396,44 @@ for what it does.
   equipment.
 - **Freight cars brake with their own force:** loaded and empty cars stop
   differently.
-- **Freight cars' G/P lever** as cars come into service.
+- **Iron brake shoes grip harder as you slow** (off by default): cast iron
+  shoes brake with about three quarters of the usual force from 60 km/h up,
+  and with over twice as much near a stop. With the wheels rolling, stops
+  from about 50 km/h stay about as long; faster ones take longer. Ease the
+  brakes off as you slow, or the wheels can slide: a stock diesel's at full
+  brake below about 24 km/h in the dry, sooner in the wet. Hand brakes don't change.
+- **Cars have leaks and brake faults** (off by default): every car's pipe
+  leaks a little, some more. About one car in a hundred has a cylinder that
+  doesn't hold air, so it doesn't brake, and one in a hundred can stick on
+  until you pull its bleed handle. A filling stroke frees a European or
+  Russian one too; an American one sticks only after a light application. A
+  car keeps its faults, and vacuum cars only leak. The brake test names a car
+  that doesn't brake or let go. Cut it out by its lever and bleed it; the
+  test then passes without it, and tells you if under 85 % of the cars brake.
+- **Air hoses can burst** (off by default): on the train you ride, about
+  once in 100 km with 30 cars. The train goes into emergency. Find the hose
+  that's off, join it, and recharge.
+- **Freight cars' G/P lever** as cars come into service (European).
 - **Power cut by the brakes** (on by default): a diesel or electric loses
   power while a European engine's brake pipe is under 3.5 bar, or once an
   American engine's PC switch opens on an emergency. The throttle drops to
   idle; power comes back once the pipe has recharged (over 4.5 bar) and
   the throttle is closed. Steam engines aren't affected.
+- **Dynamic brake keeps the train brake off the engine** (on by default):
+  while an engine's dynamic brake is on, the train brake doesn't apply that
+  engine's own brakes. The independent still works, and an emergency applies
+  everything. What was let off stays off until you release the train brake;
+  a further reduction applies the engine by that much.
 
 **Cab**
 
 - **Train brake handles gain notches:** self-lapping handles gain a filling
   stroke and emergency, and manual-lap handles (steam engines and the DM3)
-  gain release (and holding, on American engines). On by default; it takes
-  effect as a cab loads.
+  gain release. The H-6 also gains holding and a second service detent.
+  This setting is on by default and takes effect as a cab loads.
+- **Spring return on H-6 release** is off by default. Turn it on to make
+  release a held position on the H-6 train brake. The change takes effect
+  when the cab loads. In multiplayer, the host chooses this setting.
 - **Click the independent brake to bail off:** on by default.
 - **Equalizing reservoir hand on the main reservoir gauge** of the
   manual-lap engines: on by default; it takes effect as a cab loads.
@@ -404,9 +449,12 @@ for what it does.
 - **Power cut and restored notices:** on by default. The notice when the
   brakes cut a diesel's or electric's power, and when it comes back; off,
   they go to the log only. The handle positions setting doesn't hide them.
+- **Pressures in:** bar (the default) or psi, for the handle positions, the
+  notices, and the overlay. The cab gauges keep their own faces.
 - **Brake pressure overlay** (off by default): for the train you're on:
   pipe, control (or, on American cars, emergency) reservoir, auxiliary
-  reservoir, and cylinder, in gauge bar, plus status flags (`HB`,
+  reservoir, and cylinder, as gauge pressures in the unit you chose (a
+  vacuum train's in inches), plus status flags (`HB`,
   `CUT OUT`, `VALVE OUT`, `HOSE OFF`, `COCK SHUT`).
 
 **Keys**
@@ -420,6 +468,14 @@ for what it does.
   custom engine can have a working button for it in its cab: a control whose
   object has "Angleichen" in its name (a Custom Car Loader Button Proxy
   with Is Toggle and Is Toggling Back on).
+- **"Why won't it move?" key:** unbound until you set it. It names what in
+  the brakes holds the train you're on, past any shut cock: up to five
+  causes, with the nearest cars' numbers. Its answer shows even with the
+  handle positions turned off, but not in VR.
+- **Brake test key:** unbound until you set it. Press it on a standing
+  train, then charge, apply, and release as the notice says. It tells you
+  the train passed, or which cars didn't charge, brake, or let go. Press it
+  again to stop. Not in VR.
 
 ## Compatibility
 
@@ -447,4 +503,4 @@ for what it does.
 
 ## Not yet
 
-- Faults: leaks, sticking valves, and the like.
+- Flat wheels, and a leakage test.

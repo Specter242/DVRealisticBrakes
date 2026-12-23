@@ -53,6 +53,9 @@ namespace RealisticBrakes.Core
 
  void PullRelease();
 
+        /// <summary>How many times <see cref="PullRelease"/> has been called: a car let go by hand hasn't released by itself (<see cref="BrakeTest"/>).</summary>
+        int Pulls { get; }
+
         /// <summary>The release valve held open (a long pull): it drains the car's reservoirs too, taking it off air.</summary>
         bool ReleaseHeld { get; set; }
 

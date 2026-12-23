@@ -46,6 +46,15 @@ namespace RealisticBrakes.Core
         /// <summary>The lever setting a car of <paramref name="mass"/> kg should have.</summary>
         public LoadSetting SettingFor(double mass) => mass >= ChangeoverMass ? LoadSetting.Loaded : LoadSetting.Empty;
 
+        /// <summary>The same for a valve with a middle stage (the Russian No. 483): a stage for each third of the full load (inferred).</summary>
+        public LoadSetting SettingOfThree(double mass)
+        {
+            if (LoadedMass <= EmptyMass)
+                return LoadSetting.Loaded;
+            var share = (mass - EmptyMass) / (LoadedMass - EmptyMass);
+            return share >= 2.0 / 3 ? LoadSetting.Loaded : share >= 1.0 / 3 ? LoadSetting.Medium : LoadSetting.Empty;
+        }
+
         /// <summary>
         /// What to multiply the game's force per kg by, for a car now weighing
         /// <paramref name="mass"/> kg, so that its force is the rigging's.

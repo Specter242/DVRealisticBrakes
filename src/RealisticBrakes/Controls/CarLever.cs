@@ -83,6 +83,10 @@ namespace RealisticBrakes.Controls
         /// <summary>The notch <paramref name="kind"/>'s lever stands at on <paramref name="air"/>'s valve; -1 when the car has no such lever.</summary>
         internal static int LeverNotch(CarAir air, CarLeverKind kind) => air == null ? -1 : NotchOf(air, kind);
 
+        /// <summary>Whether <paramref name="kind"/> is a lever, with a notch <paramref name="notch"/>.</summary>
+        internal static bool Knows(CarLeverKind kind, int notch) =>
+            System.Enum.IsDefined(typeof(CarLeverKind), kind) && notch >= 0 && notch < NotchesOf(kind);
+
         private static int NotchesOf(CarLeverKind kind) => kind == CarLeverKind.Retainer ? 4 : 2;
 
         private int NotchOf(float value) => Mathf.Clamp(Mathf.RoundToInt(value * (Notches - 1)), 0, Notches - 1);
@@ -156,6 +160,14 @@ namespace RealisticBrakes.Controls
             switch (Kind)
             {
                 case CarLeverKind.BrakingMode:
+                    if (uic != null && !double.IsNaN(uic.Spec.DirectReleaseRise))
+                        return uic.Spec.GraduatedInPassenger
+                            ? uic.Mode == BrakingMode.Goods
+                                ? "No. 483: plain (a small rise in the pipe releases the car)"
+                                : "No. 483: mountain (releases in steps with the pipe)"
+                            : uic.Mode == BrakingMode.Goods
+                                ? "No. 292: long train (slower to apply and release)"
+                                : "No. 292: short train (quick to apply and release)";
                     return uic == null ? null : uic.Mode == BrakingMode.Goods
                         ? "Brake mode: G (goods: slow to apply and release)"
                         : "Brake mode: P (passenger: quick to apply and release)";
@@ -163,6 +175,8 @@ namespace RealisticBrakes.Controls
                     if (uic == null || air.Rigging == null)
                         return null;
                     var mass = Car.massController != null ? Car.massController.TotalMass / 1000f : 0f;
+                    if (uic.Spec.HasMedium)
+                        return $"Load stage: {(uic.Load == LoadSetting.Empty ? "empty" : uic.Load == LoadSetting.Medium ? "middle" : "loaded")} (this car {mass:F0} t)";
                     return $"Empty/loaded: {(uic.Load == LoadSetting.Empty ? "empty" : "loaded")} " +
                            $"(loaded above {air.Rigging.ChangeoverMass / 1000:F0} t; this car {mass:F0} t)";
                 case CarLeverKind.Retainer:
@@ -170,8 +184,8 @@ namespace RealisticBrakes.Controls
                         return null;
                     switch (aar.Retainer)
                     {
-                        case Retainer.HighPressure: return "Retaining valve: HP (holds 20 psi in the cylinder on a release)";
-                        case Retainer.LowPressure: return "Retaining valve: LP (holds 10 psi in the cylinder on a release)";
+                        case Retainer.HighPressure: return $"Retaining valve: HP (holds {PressureText.Of(20 * PressureText.PsiPascals)} in the cylinder on a release)";
+                        case Retainer.LowPressure: return $"Retaining valve: LP (holds {PressureText.Of(10 * PressureText.PsiPascals)} in the cylinder on a release)";
                         case Retainer.SlowDirect: return "Retaining valve: SD (slow exhaust)";
                         default: return "Retaining valve: EX (normal exhaust)";
                     }

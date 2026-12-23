@@ -137,8 +137,8 @@ def main():
             mb.OUT = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else Path(scratch)
         mb.COVER_LINE = "European, American, and Vacuum Equipment"
         mb.CHAPTERS = mb.CHAPTERS + CHAPTERS
-        # Seventeen lines on the contents page, and eight tabs down the edge.
-        mb.ROW = 58
+        # Eighteen lines on the contents page, and eight tabs down the edge.
+        mb.ROW = 55
         mb.CHAPTERS[0] = dict(mb.CHAPTERS[0], tab="AIR BRAKE")
         mb.build()
 

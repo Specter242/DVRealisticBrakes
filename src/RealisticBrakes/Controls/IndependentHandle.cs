@@ -1,4 +1,5 @@
 using DV.CabControls;
+using DV.Utils;
 using HarmonyLib;
 using RealisticBrakes.Core;
 using UnityEngine;
@@ -103,6 +104,25 @@ namespace RealisticBrakes.Controls
             // the S-6's 5 skipped a position (Torun, 2026-11-22: "running goes straight to slow apply, skipping lapping").
             // Its sign stays, as the game reads the lever's scroll direction from it (LeverNonVR).
             spec.scrollWheelHoverScroll = TrainBrakeHandle.OneNotch(spec.scrollWheelHoverScroll);
+        }
+
+        /// <summary>
+        /// Russian equipment was changed for another: each engine's No. 254 left in II, its released position a fifth of the
+        /// way along, goes to the start of its travel, where the other equipment's independent is released. Left there it
+        /// read as a light application (0.58 bar on the DE6, tracker #326). One a driver had applied stays applied.
+        /// </summary>
+        internal static void LeaveRussian()
+        {
+            var spawner = SingletonBehaviour<CarSpawner>.Instance;
+            if (spawner == null)
+                return;
+            foreach (var engine in spawner.AllLocos)
+            {
+                var independent = engine != null && engine.SimController != null && engine.SimController.controlsOverrider != null
+                    ? engine.SimController.controlsOverrider.IndependentBrake : null;
+                if (independent != null && LocomotiveBrakeSpec.Matrosov254Released(independent.Value))
+                    independent.Set(0f);
+            }
         }
 
         private void OnEnable()

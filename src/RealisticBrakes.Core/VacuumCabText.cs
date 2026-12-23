@@ -96,8 +96,7 @@ namespace RealisticBrakes.Core
         private static string Inches(double pascals) =>
             Math.Max(0, Vacuum.ToInches(pascals)).ToString("F1", CultureInfo.InvariantCulture);
 
-        private static string Amount(VacuumEngine engine, double share) => engine.Spec.SteamBrake
-            ? $"{(share * engine.Spec.SteamBrakeMaximum / 6894.757).ToString("F0", CultureInfo.InvariantCulture)} psi"
-            : $"{(share * engine.Spec.AirBrakeMaximum / Air.Bar).ToString("F1", CultureInfo.InvariantCulture)} bar";
+        private static string Amount(VacuumEngine engine, double share) =>
+            PressureText.Of(share * (engine.Spec.SteamBrake ? engine.Spec.SteamBrakeMaximum : engine.Spec.AirBrakeMaximum));
     }
 }

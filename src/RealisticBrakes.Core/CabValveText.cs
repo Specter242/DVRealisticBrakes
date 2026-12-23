@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 
 namespace RealisticBrakes.Core
 {
@@ -18,7 +17,7 @@ namespace RealisticBrakes.Core
                 return anotherValveCutIn
                     ? "Train brake: cut out (the leading engine's valve works the pipe)"
                     : "Train brake: cut out (no brake valve working the pipe — cut it in to control the train)";
-            var er = Bar(valve.EqualizingReservoir.Pressure - Air.Atmosphere);
+            var er = PressureText.Of(valve.EqualizingReservoir.Pressure - Air.Atmosphere);
             if (valve.Spec.Matrosov394)
                 return Matrosov394(valve, er);
             switch (valve.Position)
@@ -30,19 +29,19 @@ namespace RealisticBrakes.Core
                 case DriverValvePosition.Holding:
                     return "Train brake: holding (the train releases and recharges; the engine's brakes stay on)";
                 case DriverValvePosition.Lap:
-                    return $"Train brake: lap (equalizing reservoir {er} bar)";
+                    return $"Train brake: lap (equalizing reservoir {er})";
                 case DriverValvePosition.LapWithoutFeed:
-                    return $"Train brake: lap without feed (the pipe cut off; equalizing reservoir {er} bar)";
+                    return $"Train brake: lap without feed (the pipe cut off; equalizing reservoir {er})";
                 case DriverValvePosition.SlowApply:
-                    return $"Train brake: slow service (equalizing reservoir coming down slowly, {er} bar; lap to hold it)";
+                    return $"Train brake: slow service (equalizing reservoir coming down slowly, {er}; lap to hold it)";
                 case DriverValvePosition.Apply:
-                    return $"Train brake: service (equalizing reservoir coming down, {er} bar; lap to hold it)";
+                    return $"Train brake: service (equalizing reservoir coming down, {er}; lap to hold it)";
                 case DriverValvePosition.Service:
                     // Made from running and any overcharge the valve carries through the application.
                     var reduction = valve.Spec.Running + valve.OverchargeLeft + Air.Atmosphere - valve.EqualizingTarget;
                     return reduction >= valve.Spec.FullService - 1
-                        ? $"Train brake: full service ({Bar(reduction, "0.0#")} bar reduction)"
-                        : $"Train brake: service ({Bar(reduction, "0.0#")} bar reduction)";
+                        ? $"Train brake: full service ({PressureText.Of(reduction, "0.0#")} reduction)"
+                        : $"Train brake: service ({PressureText.Of(reduction, "0.0#")} reduction)";
                 case DriverValvePosition.Emergency:
                     return "Train brake: emergency";
                 default:
@@ -58,21 +57,21 @@ namespace RealisticBrakes.Core
                 case DriverValvePosition.Fill:
                     return "Train brake: I, release and charging (main reservoir straight into the pipe; back to II before the train overcharges)";
                 case DriverValvePosition.LapWithoutFeed:
-                    return $"Train brake: III, lap without feed (the pipe cut off; equalizing reservoir {er} bar)";
+                    return $"Train brake: III, lap without feed (the pipe cut off; equalizing reservoir {er})";
                 case DriverValvePosition.Lap:
-                    return $"Train brake: IV, lap with feed (equalizing reservoir {er} bar)";
+                    return $"Train brake: IV, lap with feed (equalizing reservoir {er})";
                 case DriverValvePosition.SlowApply:
-                    return $"Train brake: VA, slow service (equalizing reservoir coming down slowly, {er} bar; III or IV to hold it)";
+                    return $"Train brake: VA, slow service (equalizing reservoir coming down slowly, {er}; III or IV to hold it)";
                 case DriverValvePosition.Apply:
                 case DriverValvePosition.Service:
-                    return $"Train brake: V, service (equalizing reservoir coming down, {er} bar; III or IV to hold it)";
+                    return $"Train brake: V, service (equalizing reservoir coming down, {er}; III or IV to hold it)";
                 case DriverValvePosition.Emergency:
                     return "Train brake: VI, emergency";
                 default:
-                    var charging = Bar(valve.Spec.Running);
+                    var charging = PressureText.Of(valve.Spec.Running);
                     return valve.OverchargeLeft > 0.005 * Air.Bar
-                        ? $"Train brake: II, train (charging pressure {charging} bar; the overcharge coming down slowly, equalizing reservoir {er} bar)"
-                        : $"Train brake: II, train (charging pressure {charging} bar)";
+                        ? $"Train brake: II, train (charging pressure {charging}; the overcharge coming down slowly, equalizing reservoir {er})"
+                        : $"Train brake: II, train (charging pressure {charging})";
             }
         }
 
@@ -95,7 +94,7 @@ namespace RealisticBrakes.Core
                 text = "Independent brake: " + (engine.HeldInRelease ? "release" : PositionName(engine.IndependentAt));
                 if (held >= Shown)
                 {
-                    text += $", {Bar(held)} bar";
+                    text += $", {PressureText.Of(held)}";
                     if (engine.IndependentAt == IndependentPosition.Running && !engine.ReleasePipeOpen)
                         text += ", held until the train brake is in running";
                 }
@@ -106,21 +105,24 @@ namespace RealisticBrakes.Core
                 var independent = engine.Spec.IndependentFor(engine.Independent);
                 text = independent < Shown
                     ? "Independent brake: released"
-                    : $"Independent brake: {Bar(independent)} bar (of {Bar(engine.Spec.IndependentMaximum)})";
+                    : $"Independent brake: {PressureText.Of(independent)} (of {PressureText.Number(engine.Spec.IndependentMaximum)})";
             }
             var automatic = engine.AutomaticCylinder;
             var bailed = engine.AutomaticApplied ? engine.BailedOff : 0;
-            var notch = s6 && releaseNotch;
+            // The No. 254, the one with steps, bails off in I, before its released position.
+            var matrosov = engine.Spec.IndependentSteps != null;
+            var notch = (s6 || matrosov) && releaseNotch;
             var hint = (clickToBail || notch) && !engine.HeldInRelease
                 && (automatic >= Shown || (s6 && engine.IndependentCylinder >= Shown && !engine.ReleasePipeOpen));
             if (automatic >= Shown || bailed >= Shown)
             {
-                text += $"; train brake on the engine {Bar(automatic)} bar";
+                text += $"; train brake on the engine {PressureText.Of(automatic)}";
                 if (bailed >= Shown)
-                    text += $", {Bar(bailed)} bailed off";
+                    text += $", {PressureText.Number(bailed)} bailed off";
             }
             if (hint)
-                text += notch ? " (hold the handle in release, below running, to bail off)"
+                text += notch && matrosov ? " (hold the handle in I to bail off)"
+                    : notch ? " (hold the handle in release, below running, to bail off)"
                     : engine.Spec.HoldsAutomaticBrake ? " (click and hold to bail off)"
                     : engine.Spec.GraduatedBail ? " (click to bail off, hold to graduate)"
                     : " (click to bail off)";
@@ -150,8 +152,5 @@ namespace RealisticBrakes.Core
 
         // Less than this, gauge Pa (0.05 bar), reads as nothing.
         private const double Shown = 0.05 * Air.Bar;
-
-        private static string Bar(double pascals, string format = "F1") =>
-            (pascals / Air.Bar).ToString(format, CultureInfo.InvariantCulture);
     }
 }

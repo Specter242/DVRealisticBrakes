@@ -7,7 +7,12 @@ namespace RealisticBrakes
         private const float Offset = 96f;
         private const float Seconds = 4f;
 
+        // The widest a notice runs before it wraps, of the screen's width, and the least it stays off the screen's foot.
+        private const float Widest = 0.8f;
+        private const float Foot = 20f;
+
         private static string text;
+        private static bool progress;
         private static float shownAt = float.NegativeInfinity;
         private static float shownFor = Seconds;
 
@@ -23,6 +28,18 @@ namespace RealisticBrakes
 
  public static void ShowPower(string message, float seconds = Seconds) =>
             Show(message, seconds, Main.Settings == null || Main.Settings.ShowPowerNotices);
+
+        /// <summary>Shows <paramref name="message"/>, which may run over several lines, for <paramref name="seconds"/> s whatever the settings, and logs it: the player pressed a key to ask.</summary>
+        public static void Answer(string message, float seconds) => Show(message, seconds, true);
+
+        /// <summary>As <see cref="Answer"/>, for a message that changes as it goes: not logged, and held back while another notice stands.</summary>
+        public static void Progress(string message, float seconds)
+        {
+            if (!progress && text != null && Time.time - shownAt <= shownFor)
+                return;
+            Display(message, seconds);
+            progress = true;
+        }
 
         private static void Show(string message, float seconds, bool shown)
         {
@@ -52,6 +69,7 @@ namespace RealisticBrakes
         private static void Display(string message, float seconds = Seconds)
         {
             text = message;
+            progress = false;
             shownAt = Time.time;
             shownFor = seconds;
         }
@@ -65,8 +83,12 @@ namespace RealisticBrakes
                 alignment = TextAnchor.MiddleCenter,
                 fontSize = 20,
                 fontStyle = FontStyle.Bold,
+                wordWrap = true,
             };
-            var area = new Rect(0f, Screen.height / 2f + Offset, Screen.width, 30f);
+            var width = Screen.width * Widest;
+            var height = style.CalcHeight(new GUIContent(text), width);
+            var top = Mathf.Min(Screen.height / 2f + Offset, Screen.height - Foot - height);
+            var area = new Rect((Screen.width - width) / 2f, top, width, height);
             style.normal.textColor = Color.black;
             GUI.Label(new Rect(area.x + 1f, area.y + 1f, area.width, area.height), text, style);
             style.normal.textColor = new Color(1f, 0.85f, 0.5f);

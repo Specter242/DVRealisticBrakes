@@ -44,22 +44,33 @@ namespace RealisticBrakes.Core
 
         /// <summary>
         /// A steam engine's manual-lap handle of <paramref name="stockNotches"/>
-        /// notches: release added, where it stays, and the H-6's holding after
-        /// running if <paramref name="holding"/>.
+        /// notches. With <paramref name="holding"/> it gets the H-6 layout,
+        /// otherwise just a latching release before running. Only the H-6
+        /// offers a spring return, off by default.
         /// </summary>
-        public static WidenedHandle ManualLap(int stockNotches, bool holding = false) => new WidenedHandle(stockNotches, true, false, false, 0, holding);
+        public static WidenedHandle ManualLap(int stockNotches, bool holding = false, bool h6ReleaseSpring = false)
+        {
+            var sprung = holding && h6ReleaseSpring;
+            return new WidenedHandle(stockNotches, true, false, sprung, sprung ? FillHoldTime : 0, holding);
+        }
 
         /// <summary>The stock handle's notches.</summary>
         public int StockNotches { get; }
 
         /// <summary>The widened handle's notches.</summary>
-        public int Notches => StockNotches + First + (HoldingNotch ? 1 : 0) + (EmergencyNotch ? 1 : 0);
+        public int Notches => StockNotches + First + (HoldingNotch ? 2 : 0) + (EmergencyNotch ? 1 : 0);
 
         /// <summary>Whether a notch is added after the first stock notch, running, for the H-6's holding.</summary>
         public bool HoldingNotch { get; }
 
         // The holding notch, or −1.
         private int Holding => HoldingNotch ? First + 1 : -1;
+
+        /// <summary>On manual-lap valves the stock value must exceed this to dump the pipe.</summary>
+        public const float ManualLapEmergencyThreshold = 0.9f;
+
+        // Some custom levers have several stock notches in emergency. Guard the first one.
+        private int LastService => (int)(ManualLapEmergencyThreshold * (StockNotches - 1));
 
         /// <summary>Whether a notch is added before release: a diesel's filling stroke, or a steam engine's release.</summary>
         public bool ReleaseNotch { get; }
@@ -84,11 +95,16 @@ namespace RealisticBrakes.Core
             : HandleZone.Travel;
 
         /// <summary>The widened notch of the stock handle's <paramref name="stockNotch"/>.</summary>
-        public int NotchOf(int stockNotch) => First + stockNotch + (HoldingNotch && stockNotch >= 1 ? 1 : 0);
+        public int NotchOf(int stockNotch) => First + stockNotch
+            + (HoldingNotch && stockNotch >= 1 ? 1 : 0)
+            + (HoldingNotch && stockNotch > LastService ? 1 : 0);
 
         /// <summary>The stock value, 0 to 1, of <paramref name="notch"/>: the new notches read as their stock neighbors (holding as running).</summary>
         public float StockValue(int notch)
         {
+            // The guard repeats the last stock value below emergency.
+            if (HoldingNotch && notch >= NotchOf(LastService + 1) - 1)
+                notch--;
             var stock = notch - First;
             if (HoldingNotch && stock >= 1)
                 stock--;
@@ -104,7 +120,13 @@ namespace RealisticBrakes.Core
         public float HandleValue(float value)
         {
             var stock = Clamp01(value) * (StockNotches - 1);
+            // Skip the guard even for a fractional command in the gap. Interpolating
+            // across both steps could pull an emergency command back into service.
+            if (HoldingNotch && stock > LastService && stock < LastService + 1)
+                return NotchFor(value) / (float)(Notches - 1);
             var widened = First + stock + (HoldingNotch ? Math.Min(stock, 1f) : 0f);
+            if (HoldingNotch && stock > LastService)
+                widened++;
             return widened / (Notches - 1);
         }
 

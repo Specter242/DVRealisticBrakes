@@ -242,6 +242,7 @@ namespace RealisticBrakes.Sim
             var kept = AirsFor(set);
             var line = kept.Line;
             var airs = kept.Airs;
+            var fitted = FitFaults(airs);
             if (Net.IsGuest && AllFreshHostMirrored(airs, MirrorClock()))
             {
                 // Complete, fresh host-authoritative mirror coverage for every car in this set: apply mirrored pressures,
@@ -264,7 +265,7 @@ namespace RealisticBrakes.Sim
             var changed = hoseChanged || frontOpen != pipe.FrontOpen || rearOpen != pipe.RearOpen;
             pipe.FrontOpen = frontOpen;
             pipe.RearOpen = rearOpen;
-            changed |= VentFromOutside(set, line, dt);
+            changed |= fitted | VentFromOutside(set, line, dt);
 
             foreach (var air in airs)
                 changed |= air.BeforeStep(pumpSpeedUp);
@@ -287,6 +288,21 @@ namespace RealisticBrakes.Sim
             }
             set.pipePressure = SetPressure(set, line);
             TractionCuts.Update(airs);
+        }
+
+        // The cars' leaks and faults, as the setting has them; whether any changed. Pipes leak only with an engine on them: a yard's
+        // parked cuts would otherwise all run every frame for the half hour their air lasts.
+        private static bool FitFaults(CarAir[] airs)
+        {
+            var on = Main.Settings.CarFaults;
+            var engine = false;
+            if (on)
+                foreach (var air in airs)
+                    engine |= air.Brake.Locomotive != null || air.Brake.VacuumEngine != null;
+            var changed = false;
+            foreach (var air in airs)
+                changed |= air.FitFaults(on, engine);
+            return changed;
         }
 
         /// <summary>
@@ -462,6 +478,15 @@ namespace RealisticBrakes.Sim
             return kept;
         }
 
+        // Drops a car's air for new air to take its place, the game's force given back to its bogies first: the new air would
+        // take what the old one left there for another mod's, and leave it (a review of tracker #481, 2026-12-21).
+        private static void Retire(BrakeSystem system)
+        {
+            if (cars.TryGetValue(system, out var old))
+                old.RestoreForce();
+            Drop(system);
+        }
+
         private static BrakeLine LineFor(Brakeset set)
         {
             if (lines.TryGetValue(set, out var line) && Matches(line, set))
@@ -474,10 +499,10 @@ namespace RealisticBrakes.Sim
             {
                 // A tender's coupling decides whether it follows its engine or brakes as a car (TenderRoles): read again if so.
                 if (Patches.TenderRoles.Settle(system))
-                    Drop(system);
+                    Retire(system);
                 if (!TryGet(system, out var air))
                 {
-                    Drop(system);
+                    Retire(system);
                     // Each car's own pipe readout, which a save restores per car; the set's is an average.
                     var pipe = system.brakePipePressure > 0.5f ? system.brakePipePressure : set.pipePressure;
                     air = CarAir.Create(system, pipe, generation);

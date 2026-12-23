@@ -122,6 +122,106 @@ namespace RealisticBrakes.Core.Tests;
         Assert.InRange(rig.Valve.OverchargeLeft / Air.Bar, 0, 0.001);
     }
 
+    private static double Worst(Rig rig) => rig.Cars.Skip(1).Max(c => c.CylinderGauge) / Air.Bar;
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(605)]
+    [InlineData(1800)]
+    public void ABrakeHeldInLapHoweverLongReleasesFully(double lapped)
+    {
+        // Tracker #474: the let-down's wait ran out in lap, and all 20 cars dragged at 1 bar after the release.
+        var rig = new Rig(20);
+        rig.Run(30);
+        rig.Valve.Position = DriverValvePosition.Fill;
+        rig.Run(30);
+        rig.Valve.Position = DriverValvePosition.Running;
+        rig.Run(2);
+        rig.Valve.Position = DriverValvePosition.Apply;
+        rig.Run(5);
+        rig.Valve.Position = DriverValvePosition.Lap;
+        rig.Run(lapped);
+        Assert.True(Worst(rig) > 1, "the brake didn't hold");
+        rig.Valve.Position = DriverValvePosition.Running;
+        rig.Run(300);
+        Assert.True(Worst(rig) < 0.01, $"{Worst(rig):F2} bar on a car 300 s after the release");
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(10, true)]
+    [InlineData(1, false)]
+    public void ATrainReloadedAsItReleasesStillReleasesFully(double after, bool restored)
+    {
+        // Tracker #474: a reload loses what the entry doesn't keep. Without the wait (`restored` false) the cars drag.
+        var rig = new Rig(20);
+        rig.Run(30);
+        rig.Valve.Position = DriverValvePosition.Fill;
+        rig.Run(30);
+        rig.Valve.Position = DriverValvePosition.Running;
+        rig.Run(2);
+        rig.Service(1.5);
+        rig.Run(60);
+        rig.Valve.Position = DriverValvePosition.Running;
+        rig.Run(after);
+        var (er, overcharge, held, surge) = (rig.Valve.EqualizingReservoir.Pressure, rig.Valve.OverchargeLeft, rig.Valve.ReleaseHeldFor, rig.Valve.Surging);
+        Assert.False(double.IsNaN(held), "the let-down wasn't waiting");
+        rig.Valve.ChargeTo(er);
+        rig.Valve.RestoreOvercharge(overcharge);
+        if (restored)
+            rig.Valve.RestoreLetDown(held, surge);
+        rig.Run(300);
+        if (restored)
+            Assert.True(Worst(rig) < 0.01, $"{Worst(rig):F2} bar on a car 300 s after the release");
+        else
+            Assert.True(Worst(rig) > 0.5, "the cars released without the wait: this test no longer shows the fault");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AValveCutOutWhileApplyingStillWaitsAfterAReload(bool restored)
+    {
+        // A review, 2026-12-21: applied, cut out, put in running, saved, loaded, and cut in, it let the overcharge down at once.
+        var valve = new DriverBrakeValve();
+        var main = new Chamber(1) { Pressure = Air.Atmosphere + 9 * Air.Bar };
+        var pipe = new Chamber(0.02) { Pressure = Air.Atmosphere + 3.5 * Air.Bar };
+        valve.EqualizingReservoir.Pressure = pipe.Pressure;
+        valve.RestoreOvercharge(0.4 * Air.Bar);
+        valve.Position = DriverValvePosition.Service;
+        valve.ServiceReduction = 1.5 * Air.Bar;
+        valve.Step(main, pipe, 0.01);
+        valve.CutIn = false;
+        valve.Position = DriverValvePosition.Running;
+        valve.Step(main, pipe, 0.01);
+        Assert.True(valve.WasApplying);
+        var loaded = new DriverBrakeValve { Position = DriverValvePosition.Running };
+        loaded.EqualizingReservoir.Pressure = valve.EqualizingReservoir.Pressure;
+        loaded.RestoreOvercharge(valve.OverchargeLeft);
+        loaded.RestoreLetDown(valve.ReleaseHeldFor, valve.Surging, restored && valve.WasApplying);
+        loaded.Step(main, pipe, 0.01);
+        Assert.Equal(restored, !double.IsNaN(loaded.ReleaseHeldFor));
+    }
+
+    [Fact]
+    public void ALetDownIsRestoredOnlyWithAnOverchargeToLetDown()
+    {
+        var valve = new DriverBrakeValve();
+        valve.RestoreLetDown(5, true);
+        Assert.True(double.IsNaN(valve.ReleaseHeldFor));
+        Assert.False(valve.Surging);
+        valve.RestoreOvercharge(0.4 * Air.Bar);
+        valve.RestoreLetDown(double.PositiveInfinity, false);
+        Assert.True(double.IsNaN(valve.ReleaseHeldFor));
+        valve.RestoreLetDown(5, true);
+        Assert.Equal(5, valve.ReleaseHeldFor);
+        Assert.True(valve.Surging);
+        var american = new DriverBrakeValve(DriverBrakeValveSpec.American());
+        american.RestoreOvercharge(0.4 * Air.Bar);
+        american.RestoreLetDown(5, true);
+        Assert.True(double.IsNaN(american.ReleaseHeldFor));
+    }
+
     [Fact]
     public void ASavedSurgeIsRestored()
     {

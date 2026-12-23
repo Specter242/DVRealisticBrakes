@@ -15,6 +15,15 @@ namespace RealisticBrakes.Core.Tests;
     }
 
     [Fact]
+    public void IsolationCannotOverfillTheEuropeanEngineCylinder()
+    {
+        var rig = new Rig(5);
+        rig.Engine.Distributor.Isolated = true;
+        rig.Run(120);
+        Assert.InRange(EngineBar(rig), 0.1, rig.Engine.Distributor.FullServiceCylinder / Air.Bar + 0.001);
+    }
+
+    [Fact]
     public void AEuropeanEngineLetsGoAndTheTrainStaysApplied()
     {
         var rig = new Rig(5);
