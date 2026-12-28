@@ -209,7 +209,7 @@ namespace RealisticBrakes.Sim
             }
             if (!holdsKnown)
                 weighings.Remove(set);
-            if (frozen && !Net.IsGuest && fastest > SlowestCreep)
+            if (frozen && Net.AllSimulatedHere(set) && fastest > SlowestCreep)
                 StopCreep(set);
         }
 
@@ -344,7 +344,7 @@ namespace RealisticBrakes.Sim
 
         private bool Fresh(Trainset set)
         {
-            if (fresh.Count == 0 || Net.IsGuest)
+            if (fresh.Count == 0 || !Net.AllSimulatedHere(set))
                 return false;
             foreach (var car in set.cars)
                 if (car != null && fresh.ContainsKey(car))
@@ -438,12 +438,22 @@ namespace RealisticBrakes.Sim
         // stays fresh, frozen whenever it stands (Hold).
         private void SecureFresh()
         {
-            if (fresh.Count == 0 || Net.IsGuest)
+            if (fresh.Count == 0)
                 return;
             due.Clear();
             newest.Clear();
             foreach (var pair in fresh)
             {
+                // Only the cuts this game simulates: another game's train is that game's to secure. One still another's
+                // when it is due to be weighed stays that game's, even once this game takes it over (DvMp): kept fresh, it
+                // was weighed at the takeover, with the air it came with, and its hand brakes set under the new driver.
+                // Not dropped sooner, as a car this game spawns may not have its multiplayer id in its first frames.
+                if (pair.Key != null && !Net.SimulatedHere(pair.Key))
+                {
+                    if (Time.time - pair.Value >= FreshCut.WeighAfter)
+                        due.Add(pair.Key);
+                    continue;
+                }
                 var set = pair.Key != null ? pair.Key.trainset : null;
                 if (set == null)
                 {
@@ -547,7 +557,7 @@ namespace RealisticBrakes.Sim
         // after spawning, and may not have by the time the cut is weighed); one anyone has moved since is no longer this mod's.
         private void FreeForDrivers()
         {
-            if (secured.Count == 0 || Net.IsGuest || Time.time < nextFreeing)
+            if (secured.Count == 0 || Time.time < nextFreeing)
                 return;
             nextFreeing = Time.time + FreeingInterval;
             // Without AI Traffic no driver will come.
@@ -565,6 +575,9 @@ namespace RealisticBrakes.Sim
                     freed.Add(car);
                     continue;
                 }
+                // Only on cars this game simulates: another game's are its own to free.
+                if (!Net.SimulatedHere(car))
+                    continue;
                 var set = car.trainset;
                 if (set == null)
                     continue;

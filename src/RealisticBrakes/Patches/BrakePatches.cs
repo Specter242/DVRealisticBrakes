@@ -176,12 +176,7 @@ namespace RealisticBrakes.Patches
         }
     }
 
-    /// <summary>
-    /// Values the game or another mod sets directly (a save restored, the
-    /// startup helper, Leak Down's main reservoir leak, the console) go into
-    /// the model too, so it doesn't overwrite them on the next frame.
-    /// </summary>
-    [HarmonyPatch(typeof(BrakeSystem))]
+ [HarmonyPatch(typeof(BrakeSystem))]
     internal static class SetterPatches
     {
         [HarmonyPostfix]
@@ -191,7 +186,7 @@ namespace RealisticBrakes.Patches
             // The setter writes a lone car's set's pipe pressure: a value the model takes, not another mod venting it.
             if (__instance.brakeset != null && __instance.brakeset.cars.Count == 1)
                 BrakeSets.TookStockPipe(__instance.brakeset);
-            if (BrakeSets.TryGet(__instance, out var air) && __instance.brakeset != null && __instance.brakeset.cars.Count == 1)
+            if (BrakeSets.TryGet(__instance, out var air) && !Net.FollowsMirror(air) && __instance.brakeset != null && __instance.brakeset.cars.Count == 1)
             {
                 air.Brake.PipeSection.Pressure = FromStock(air, CarAir.Pa(value));
                 air.Touch();
@@ -202,7 +197,8 @@ namespace RealisticBrakes.Patches
         [HarmonyPatch(nameof(BrakeSystem.SetMainReservoirPressure))]
         private static void MainReservoirSet(BrakeSystem __instance, float value)
         {
-            var reservoir = BrakeSets.TryGet(__instance, out var air) ? air.Brake.Locomotive?.MainReservoir ?? air.Brake.VacuumEngine?.MainReservoir : null;
+            var reservoir = BrakeSets.TryGet(__instance, out var air) && !Net.FollowsMirror(air)
+                ? air.Brake.Locomotive?.MainReservoir ?? air.Brake.VacuumEngine?.MainReservoir : null;
             if (reservoir != null)
             {
                 reservoir.Pressure = CarAir.Pa(value);
@@ -214,7 +210,7 @@ namespace RealisticBrakes.Patches
         [HarmonyPatch(nameof(BrakeSystem.SetAuxReservoirPressure))]
         private static void AuxiliarySet(BrakeSystem __instance, float value)
         {
-            if (!BrakeSets.TryGet(__instance, out var air))
+            if (!BrakeSets.TryGet(__instance, out var air) || Net.FollowsMirror(air))
                 return;
             var valve = air.Brake.Valve ?? air.Brake.Locomotive?.Distributor;
             if (valve != null)
@@ -226,7 +222,7 @@ namespace RealisticBrakes.Patches
         [HarmonyPatch(nameof(BrakeSystem.SetControlReservoirPressure))]
         private static void ControlSet(BrakeSystem __instance, float value)
         {
-            if (!BrakeSets.TryGet(__instance, out var air))
+            if (!BrakeSets.TryGet(__instance, out var air) || Net.FollowsMirror(air))
                 return;
             var valve = air.Brake.Distributor ?? air.Brake.Locomotive?.Distributor;
             if (valve != null)
@@ -244,7 +240,7 @@ namespace RealisticBrakes.Patches
 
         private static void CylinderSet(BrakeSystem system)
         {
-            if (!BrakeSets.TryGet(system, out var air) || air.Brake.Cylinder == null)
+            if (!BrakeSets.TryGet(system, out var air) || air.Brake.Cylinder == null || Net.FollowsMirror(air))
                 return;
             if (air.IsVacuum)
                 return;

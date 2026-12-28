@@ -135,6 +135,12 @@ namespace RealisticBrakes.Core
         }
 
         public ValveMirror Valve { get; }
+
+        /// <summary>This reading with <paramref name="valve"/> as its valve's state.</summary>
+        public CarBrakeMirror WithValve(in ValveMirror valve) => new CarBrakeMirror(PipePa, CylinderPa, AuxPa, ControlPa,
+            EqualizingPa, MainResPa, SteamBrakePa, PipeFlow, ExhaustFlow, EjectorSupply, SteamFlow, FrontVentFlow, RearVentFlow,
+            Flags, valve);
+
         public float PipePa { get; }
         public float CylinderPa { get; }
         public float AuxPa { get; }

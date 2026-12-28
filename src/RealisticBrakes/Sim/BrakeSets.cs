@@ -243,13 +243,17 @@ namespace RealisticBrakes.Sim
             var line = kept.Line;
             var airs = kept.Airs;
             var fitted = FitFaults(airs);
-            if (Net.IsGuest && AllFreshHostMirrored(airs, MirrorClock()))
+            // Another game runs this set's air (multiplayer: the host, or under DvMp the train's driver): it follows that.
+            var here = Net.AllSimulatedHere(airs);
+            if (!here && AllFreshHostMirrored(airs, MirrorClock()))
             {
                 // Complete, fresh host-authoritative mirror coverage for every car in this set: apply mirrored pressures,
                 // flows, rigging, and derived displays directly rather than advancing a diverging local BrakeLine.
                 // When any car lacks a fresh mirror, fall through to local BrakeLine stepping from current chamber pressures.
                 StepMirrored(airs, dt);
                 set.pipePressure = SetPressure(set, line);
+                // Not watched here, so the tick this game takes the set over takes the field as it is.
+                watches.GetOrCreateValue(set).Check(set.pipePressure, dt, Time.frameCount, watching: false);
                 TractionCuts.Update(airs);
                 return;
             }
@@ -265,7 +269,7 @@ namespace RealisticBrakes.Sim
             var changed = hoseChanged || frontOpen != pipe.FrontOpen || rearOpen != pipe.RearOpen;
             pipe.FrontOpen = frontOpen;
             pipe.RearOpen = rearOpen;
-            changed |= fitted | VentFromOutside(set, line, dt);
+            changed |= fitted | VentFromOutside(set, line, dt, here);
 
             foreach (var air in airs)
                 changed |= air.BeforeStep(pumpSpeedUp);
@@ -340,10 +344,10 @@ namespace RealisticBrakes.Sim
         private static readonly ConditionalWeakTable<Brakeset, OutsideVentWatch> watches = new ConditionalWeakTable<Brakeset, OutsideVentWatch>();
         private static bool outsideVentLogged;
 
- private static bool VentFromOutside(Brakeset set, BrakeLine line, float dt)
+ private static bool VentFromOutside(Brakeset set, BrakeLine line, float dt, bool simulated)
         {
             var watch = watches.GetOrCreateValue(set);
-            var open = watch.Check(set.pipePressure, dt, Time.frameCount, watching: !Net.IsGuest);
+            var open = watch.Check(set.pipePressure, dt, Time.frameCount, watching: simulated);
             var at = open ? DrivingIndex(line) : -1;
             var changed = false;
             for (var i = 0; i < line.Cars.Count; i++)
@@ -384,7 +388,7 @@ namespace RealisticBrakes.Sim
                 return;
             set.pipePressure = SetPressure(set, line);
             watches.GetOrCreateValue(set).Wrote(set.pipePressure, Time.frameCount);
-            if (Net.IsGuest && AllSetCarsFreshHostMirrored(set, MirrorClock())
+            if (!SimulatedHere(set) && AllSetCarsFreshHostMirrored(set, MirrorClock())
                 && TryGet(set.cars[0], out var firstAir) && TryGet(set.cars[set.cars.Count - 1], out var lastAir))
             {
                 var frontEnd = set.GetEndmost(front: true);
@@ -399,6 +403,12 @@ namespace RealisticBrakes.Sim
             set.GetEndmost(front: true).exhaustFlow = Mathf.Clamp01((float)line.Pipe.FrontVentFlow * 2f);
             set.GetEndmost(front: false).exhaustFlow = Mathf.Clamp01((float)line.Pipe.RearVentFlow * 2f);
         }
+
+        // Whether this game runs the set's air, from the airs its tick found where it can.
+        private static bool SimulatedHere(Brakeset set) =>
+            Net.Link == null || (setAirs.TryGetValue(set, out var kept) && kept.Systems.Length == set.cars.Count
+                ? Net.AllSimulatedHere(kept.Airs)
+                : Net.AllSimulatedHere(set));
 
         private static bool AllFreshHostMirrored(CarAir[] airs, double now)
         {

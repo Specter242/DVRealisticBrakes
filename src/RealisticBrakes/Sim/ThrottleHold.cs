@@ -55,8 +55,8 @@ namespace RealisticBrakes.Sim
             return new ThrottleHold(throttle);
         }
 
-        /// <summary>Starts a hold, the throttle taken as closed until it is fed again.</summary>
-        public void Begin() => Asked = 0f;
+        /// <summary>Starts a hold, restoring the previous driver’s request when a train changes hands.</summary>
+        public void Begin(float asked = 0f) => Asked = Mathf.Clamp01(asked);
 
         /// <summary>
         /// What <paramref name="port"/>, one of the held ones, takes in place

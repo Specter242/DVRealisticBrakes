@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using DV.Simulation.Brake;
+using Newtonsoft.Json.Linq;
 using RealisticBrakes.Controls;
 using RealisticBrakes.Core;
 using UnityEngine;
@@ -52,8 +54,12 @@ namespace RealisticBrakes.Sim
     /// <summary>A multiplayer session, as the mod sees it.</summary>
     internal interface INetLink
     {
-        /// <summary>Whether this game is a guest in another's session, whose physics the host runs.</summary>
+        /// <summary>Whether this game is a guest in another's session: its model settings come from the host.</summary>
         bool IsGuest { get; }
+
+ bool SimulatesHere(TrainCar car);
+
+ bool MirrorsExpire { get; }
 
         /// <summary>Sends this game's player's <paramref name="action"/> on, already done here: a guest's to the host, the host's to its guests.</summary>
         void Report(NetAction action);
@@ -76,8 +82,56 @@ namespace RealisticBrakes.Sim
         /// <summary>The session's link, or null playing alone.</summary>
         public static INetLink Link { get; set; }
 
-        /// <summary>Whether this game is a guest in another's session, whose physics the host runs.</summary>
+        /// <summary>Whether this game is a guest in another's session: its model settings come from the host's.</summary>
         public static bool IsGuest => Link != null && Link.IsGuest;
+
+        /// <summary>Whether this game runs <paramref name="car"/>'s air (<see cref="INetLink.SimulatesHere"/>); always, playing alone.</summary>
+        public static bool SimulatedHere(TrainCar car) => Link == null || Link.SimulatesHere(car);
+
+        /// <summary>
+        /// Whether this game runs the air of every car of a brake set, given its cars' airs: a set some of whose cars
+        /// another game runs counts as followed. Always, playing alone.
+        /// </summary>
+        public static bool AllSimulatedHere(IReadOnlyList<CarAir> airs)
+        {
+            if (Link == null)
+                return true;
+            for (var i = 0; i < airs.Count; i++)
+                if (airs[i] != null && !Link.SimulatesHere(airs[i].Car))
+                    return false;
+            return true;
+        }
+
+        /// <summary>Whether this game runs the air of every car of <paramref name="set"/>; always, playing alone.</summary>
+        public static bool AllSimulatedHere(Brakeset set)
+        {
+            if (Link == null || set == null)
+                return true;
+            foreach (var system in set.cars)
+            {
+                var car = system == null ? null : BrakeSets.TryGet(system, out var air) ? air.Car : TrainCar.Resolve(system.gameObject);
+                if (car != null && !Link.SimulatesHere(car))
+                    return false;
+            }
+            return true;
+        }
+
+        /// <summary>Whether this game runs every car of <paramref name="set"/>, a train; always, playing alone.</summary>
+        public static bool AllSimulatedHere(Trainset set)
+        {
+            if (Link == null || set == null)
+                return true;
+            foreach (var car in set.cars)
+                if (car != null && !Link.SimulatesHere(car))
+                    return false;
+            return true;
+        }
+
+        /// <summary>Whether a followed car's mirror goes stale (<see cref="INetLink.MirrorsExpire"/>).</summary>
+        public static bool MirrorsExpire => Link == null || Link.MirrorsExpire;
+
+ public static bool FollowsMirror(CarAir air) =>
+            Link != null && !Link.MirrorsExpire && air != null && air.Car != null && air.HasHostMirror && !Link.SimulatesHere(air.Car);
 
         // Set while doing an action from the network, so it isn't sent back.
         private static bool applying;
@@ -328,25 +382,25 @@ namespace RealisticBrakes.Sim
         /// A player leaves the session (<paramref name="player"/>; everyone,
         /// when null): their hands come off the bleed handles, sprung filling
         /// strokes, and Angleichen keys. Returns what ended, for the host to
-        /// tell its guests.
+        /// tell its guests. Only on cars <paramref name="where"/> allows, when given.
         /// </summary>
-        public static List<NetAction> ReleaseHands(byte? player)
+        public static List<NetAction> ReleaseHands(byte? player, Func<TrainCar, bool> where = null)
         {
             var ended = new List<NetAction>();
             foreach (var pair in new List<KeyValuePair<TrainCar, HashSet<byte>>>(holders))
                 foreach (var holder in new List<byte>(pair.Value))
-                    if (player == null || holder == player)
+                    if ((player == null || holder == player) && (where == null || where(pair.Key)))
                     {
                         SetHold(pair.Key, holder, false);
                         ended.Add(new NetAction(pair.Key, NetActionKind.BleedHold, 0, 0));
                     }
-            foreach (var car in TrainBrakeHandle.ReleaseHands(player))
+            foreach (var car in TrainBrakeHandle.ReleaseHands(player, where))
                 ended.Add(new NetAction(car, NetActionKind.HandleZone, 0, (byte)HandleZone.Travel));
-            foreach (var car in AdjustKey.ReleaseHands(player))
+            foreach (var car in AdjustKey.ReleaseHands(player, where))
                 ended.Add(new NetAction(car, NetActionKind.Adjust, 0, 0));
             foreach (var pair in new List<KeyValuePair<TrainCar, HashSet<byte>>>(bailHolders))
                 foreach (var holder in new List<byte>(pair.Value))
-                    if (player == null || holder == player)
+                    if ((player == null || holder == player) && (where == null || where(pair.Key)))
                     {
                         if (RemoveBailHolder(pair.Key, holder))
                             IndependentBailClick.LetGoConsist(pair.Key);
@@ -426,8 +480,8 @@ namespace RealisticBrakes.Sim
             if (air?.Car == null)
                 return;
             Link?.OnCarReady(air.Car);
-            if (IsGuest && hostMirrors.TryGetValue(air.Car, out var mirror)
-                && (BrakeSets.MirrorClock() - mirror.ReceivedAt) <= BrakeSets.MirrorStaleSeconds)
+            if (!SimulatedHere(air.Car) && hostMirrors.TryGetValue(air.Car, out var mirror)
+                && (!MirrorsExpire || (BrakeSets.MirrorClock() - mirror.ReceivedAt) <= BrakeSets.MirrorStaleSeconds))
                 air.ApplyHostMirror(mirror.State, mirror.ReceivedAt);
             if (holders.TryGetValue(air.Car, out var held))
                 air.RemoteReleaseHeld = held.Count > 0;
@@ -435,6 +489,141 @@ namespace RealisticBrakes.Sim
                 return;
             foreach (var pair in settings)
                 CarLever.SetLever(air, pair.Key, pair.Value);
+        }
+
+        /// <summary>
+        /// What players set on <paramref name="car"/> that its game's own sync doesn't carry, as this game has it, its own
+        /// hands named as <paramref name="me"/> (a session's ID for this player): the levers, the caboose valve, the handle's
+        /// added notch and whose hand set it, who holds the bleed, the Angleichen key or a bail, and the power cut's latch.
+        /// What a game that hands the car over leaves the next (DvMp), generalised from Multiplayer's join snapshot.
+        /// </summary>
+        public static CarControls ControlsOf(TrainCar car, byte me)
+        {
+            var controls = new CarControls();
+            if (car == null)
+                return controls;
+            var system = car.brakeSystem;
+            CarAir air = null;
+            var hasAir = system != null && BrakeSets.TryGet(system, out air);
+            levers.TryGetValue(car, out var remembered);
+            for (var i = 0; i < CarControls.LeverKinds.Length; i++)
+            {
+                var kind = CarControls.LeverKinds[i];
+                var notch = hasAir ? CarLever.LeverNotch(air, kind)
+                    : remembered != null && remembered.TryGetValue(kind, out var set) ? set : -1;
+                controls.Levers[i] = (sbyte)notch;
+            }
+            controls.CabooseValve = (byte)Controls.CabooseValve.NotchOf(car);
+            if (system != null && (TrainBrakeHandle.TryGetZone(system, out var zone, out var hand) || car.IsLoco))
+            {
+                controls.HasZone = true;
+                controls.Zone = zone;
+                controls.ZoneHand = hand == TrainBrakeHandle.LocalHand ? me : hand;
+            }
+            if (holders.TryGetValue(car, out var bleeding))
+                controls.Bleed.AddRange(bleeding);
+            if (hasAir && air.LocalReleaseHeld)
+                controls.Bleed.Add(me);
+            foreach (var (held, player) in AdjustKey.Holds())
+                if (held == car)
+                    controls.Adjust.Add(player == TrainBrakeHandle.LocalHand ? me : player);
+            if (bailHolders.TryGetValue(car, out var bailing))
+                controls.Bail.AddRange(bailing);
+            if (TractionCuts.TryGetLatch(car, out var cut, out var asked))
+            {
+                controls.Cut = cut;
+                controls.Asked = asked;
+            }
+            controls.Normalize();
+            return controls;
+        }
+
+ public static void FollowControls(TrainCar car, CarControls previous, CarControls next, byte me) =>
+            Adopt(car, previous, next, me, null);
+
+        /// <summary>
+        /// This game takes <paramref name="car"/> over from another (DvMp): its air continues from
+        /// <paramref name="saved"/> (<see cref="SavedAir"/>'s entry) and <paramref name="pressures"/>, and its controls
+        /// from <paramref name="controls"/>, holders who left the session (not in <paramref name="players"/>) let go.
+        /// The car's held power cut holds here from now on.
+        /// </summary>
+        public static void TakeOver(TrainCar car, CarControls controls, CarBrakeMirror? pressures, JObject saved, byte me, ICollection<byte> players)
+        {
+            if (car == null)
+                return;
+            hostMirrors.Remove(car);
+            var system = car.brakeSystem;
+            if (system != null && BrakeSets.TryGet(system, out var air))
+            {
+                air.ClearHostMirror();
+                air.RestoreFrom(pressures, saved);
+            }
+            else if (system != null && saved != null)
+                SavedAir.Hold(system, saved);
+            if (controls != null)
+                Adopt(car, ControlsOf(car, me), controls, me, players);
+            if (system != null && BrakeSets.TryGet(system, out var built))
+                built.Touch();
+        }
+
+ public static void HandOver(TrainCar car) => TractionCuts.HandOver(car);
+
+        // Takes the controls next where they differ from previous; holders exactly as next has them but for me, and
+        // without anyone not in players when given (a takeover, which also takes the power cut's latch).
+        private static void Adopt(TrainCar car, CarControls previous, CarControls next, byte me, ICollection<byte> players)
+        {
+            if (car == null || next == null)
+                return;
+            applying = true;
+            try
+            {
+                for (var i = 0; i < CarControls.LeverKinds.Length; i++)
+                    if (next.Levers[i] >= 0 && (previous == null || previous.Levers[i] != next.Levers[i]))
+                        SetLever(car, CarControls.LeverKinds[i], next.Levers[i]);
+                if (previous == null || previous.CabooseValve != next.CabooseValve)
+                    Controls.CabooseValve.Set(car, next.CabooseValve);
+                if (next.HasZone && (previous == null || !previous.HasZone || previous.Zone != next.Zone || previous.ZoneHand != next.ZoneHand))
+                {
+                    var hand = next.ZoneHand == me ? TrainBrakeHandle.LocalHand : next.ZoneHand;
+                    // A hand that left the session no longer holds a sprung filling stroke.
+                    var zone = players != null && hand != TrainBrakeHandle.LocalHand && !players.Contains(hand) && next.Zone == HandleZone.Fill
+                        && car.brakeSystem != null && car.brakeSystem.selfLappingController ? HandleZone.Travel : next.Zone;
+                    TrainBrakeHandle.SetRemoteZone(car, zone, hand);
+                }
+                bool Keeps(byte player) => player != me && (players == null || players.Contains(player));
+
+                var bleed = new HashSet<byte>(HoldersOf(car));
+                foreach (var player in next.Bleed)
+                    if (Keeps(player) && !bleed.Contains(player))
+                        SetHold(car, player, true);
+                foreach (var player in bleed)
+                    if (player != me && (!next.Bleed.Contains(player) || !Keeps(player)))
+                        SetHold(car, player, false);
+
+                var adjust = new HashSet<byte>(AdjustKey.HoldersOf(car));
+                foreach (var player in next.Adjust)
+                    if (Keeps(player) && !adjust.Contains(player))
+                        AdjustKey.SetHold(car, player, true);
+                foreach (var player in adjust)
+                    if (player != me && (!next.Adjust.Contains(player) || !Keeps(player)))
+                        AdjustKey.SetHold(car, player, false);
+
+                var bail = bailHolders.TryGetValue(car, out var bailing) ? new HashSet<byte>(bailing) : new HashSet<byte>();
+                foreach (var player in next.Bail)
+                    if (Keeps(player) && !bail.Contains(player))
+                        AddBailHolder(car, player);
+                foreach (var player in bail)
+                    if (!next.Bail.Contains(player) || !Keeps(player))
+                        if (RemoveBailHolder(car, player))
+                            IndependentBailClick.LetGoConsist(car);
+
+                if (players != null)
+                    TractionCuts.TakeOver(car, next.Cut, next.Asked);
+            }
+            finally
+            {
+                applying = false;
+            }
         }
 
         /// <summary>The model settings a host gives its guests: those that change how the air runs, not one player's view of it.</summary>
@@ -574,6 +763,57 @@ namespace RealisticBrakes.Sim
             if (!settings.Enabled)
                 TractionCuts.ReleaseAll();
             CarLevers.RefitAll();
+        }
+    }
+
+    /// <summary>
+    /// What players set on one car that its game's own sync doesn't carry (<see cref="Net.ControlsOf"/>), holders by
+    /// their session's player IDs.
+    /// </summary>
+    internal sealed class CarControls
+    {
+        /// <summary>The car levers, in the order of <see cref="Levers"/>.</summary>
+        public static readonly CarLeverKind[] LeverKinds = { CarLeverKind.BrakingMode, CarLeverKind.EmptyLoaded, CarLeverKind.IsolatingCock, CarLeverKind.Retainer };
+
+        /// <summary>Each lever's notch; -1 for a lever the car hasn't.</summary>
+        public readonly sbyte[] Levers = { -1, -1, -1, -1 };
+
+        /// <summary>A caboose's valve's notch, 0 closed.</summary>
+        public byte CabooseValve;
+
+        /// <summary>Whether the engine's handle has an added-notch state, <see cref="Zone"/>, set by <see cref="ZoneHand"/>.</summary>
+        public bool HasZone;
+
+        public HandleZone Zone;
+
+        public byte ZoneHand;
+
+        /// <summary>Who holds the bleed handle, the Angleichen key, or a bail, ascending.</summary>
+        public readonly List<byte> Bleed = new List<byte>();
+
+        public readonly List<byte> Adjust = new List<byte>();
+
+        public readonly List<byte> Bail = new List<byte>();
+
+        /// <summary>Whether the engine's power is cut by its brakes, and the throttle its driver asks for meanwhile.</summary>
+        public bool Cut;
+
+        public float Asked;
+
+        /// <summary>Holders ascending, each once, so two equal settings encode the same.</summary>
+        public void Normalize()
+        {
+            Sort(Bleed);
+            Sort(Adjust);
+            Sort(Bail);
+        }
+
+        private static void Sort(List<byte> list)
+        {
+            list.Sort();
+            for (var i = list.Count - 1; i > 0; i--)
+                if (list[i] == list[i - 1])
+                    list.RemoveAt(i);
         }
     }
 }

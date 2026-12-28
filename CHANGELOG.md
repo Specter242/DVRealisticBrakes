@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.10 (2026-12-28)
+
+- Added support for Multiplayer Rewrite. The driver runs the train’s brakes.
+  Brake pressures and valve positions follow the train when drivers switch.
+  Everyone in the session needs the same version of Realistic Brakes.
+
 ## 1.6.9 (2026-12-23)
 
 - Assign keys to run a brake test or ask "Why won't it move?" Both identify

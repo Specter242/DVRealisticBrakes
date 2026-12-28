@@ -47,6 +47,9 @@ namespace RealisticBrakes.Controls
                     yield return (pair.Key, player);
         }
 
+        /// <summary>Whether <paramref name="player"/> (<see cref="TrainBrakeHandle.LocalHand"/> for this game's own hand) holds the key on <paramref name="car"/>.</summary>
+        public static bool HeldBy(TrainCar car, byte player) => car != null && holders.TryGetValue(car, out var set) && set.Contains(player);
+
         /// <summary>Who holds the key on <paramref name="car"/> from elsewhere.</summary>
         public static IEnumerable<byte> HoldersOf(TrainCar car)
         {
@@ -61,14 +64,15 @@ namespace RealisticBrakes.Controls
         /// <summary>
         /// A player leaves the session (<paramref name="player"/>; every remote
         /// player, when null): their Angleichen holds end. Returns the cars
-        /// whose hold ended, for the host to tell its guests.
+        /// whose hold ended, for the host to tell its guests. Only on the cars
+        /// <paramref name="where"/> allows, when given.
         /// </summary>
-        public static List<TrainCar> ReleaseHands(byte? player)
+        public static List<TrainCar> ReleaseHands(byte? player, System.Func<TrainCar, bool> where = null)
         {
             var ended = new List<TrainCar>();
             foreach (var pair in new List<KeyValuePair<TrainCar, HashSet<byte>>>(holders))
                 foreach (var holder in new List<byte>(pair.Value))
-                    if (holder != TrainBrakeHandle.LocalHand && (player == null || holder == player))
+                    if (holder != TrainBrakeHandle.LocalHand && (player == null || holder == player) && (where == null || where(pair.Key)))
                     {
                         SetHold(pair.Key, holder, false);
                         ended.Add(pair.Key);

@@ -493,7 +493,11 @@ for what it does.
 - **Custom Car Loader:** its steamers get the steam engines' brake valve,
   and their tenders brake with the engine. Its cars get the levers where
   they have a bleed handle.
-- **Multiplayer:** everyone in a session needs this mod. Guests use the
+- **Multiplayer Rewrite:** install the same version of Realistic Brakes on every
+  machine. The adapter comes in the ZIP. The driver runs each train’s brakes.
+  When another player takes over, the pressures and valve positions go with
+  the train. Everyone uses the host’s brake settings for the session.
+- **Original Multiplayer:** everyone in a session needs this mod. Guests use the
   host's brake settings for the session, and what anyone does to the car
   levers, a held bleed, a bail-off, a diesel handle's added notches, or a
   caboose valve reaches everyone. The host's brakes run the physics.

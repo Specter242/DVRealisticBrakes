@@ -21,12 +21,15 @@ dotnet test "$repo/tests/RealisticBrakes.Core.Tests" -c Release -nologo -v quiet
 dotnet build "$repo/src/RealisticBrakes.Multiplayer/RealisticBrakes.Multiplayer.csproj" \
     -c Release -p:DvInstallDir="$dv" "${revision[@]}" --no-incremental -warnaserror -nologo
 
+dotnet build "$repo/src/RealisticBrakes.DvMp/RealisticBrakes.DvMp.csproj" \
+    -c Release -p:DvInstallDir="$dv" "${revision[@]}" --no-incremental -warnaserror -nologo
+
 mkdir -p "$repo/dist"
 stage="$(mktemp -d "$repo/dist/package.XXXXXX")"
 trap 'rm -rf "${stage:?}"' EXIT
 mkdir "$stage/RealisticBrakes"
 cp "$out/Info.json" "$out/RealisticBrakes.dll" "$out/RealisticBrakes.Core.dll" \
-    "$mp/RealisticBrakes.Multiplayer.dll" "$repo/LICENSE" "$repo/CHANGELOG.md" "$stage/RealisticBrakes/"
+    "$mp/RealisticBrakes.Multiplayer.dll" "$repo/src/RealisticBrakes.DvMp/bin/Release/net48/RealisticBrakes.DvMp.dll" "$repo/LICENSE" "$repo/CHANGELOG.md" "$stage/RealisticBrakes/"
 # The players' guide, as the mod's README.
 cp "$repo/PLAYER-GUIDE.md" "$stage/RealisticBrakes/README.md"
 # The brake booklet: its layout and exactly the pages it names, each of which must be there.
@@ -44,7 +47,7 @@ done
 # for adapter checks, local settings, logs, or development documents.
 rm -f "${zipfile:?}"
 (cd "$stage" && zip -q -X "$zipfile" RealisticBrakes/Info.json RealisticBrakes/RealisticBrakes.dll \
-    RealisticBrakes/RealisticBrakes.Core.dll RealisticBrakes/RealisticBrakes.Multiplayer.dll \
+    RealisticBrakes/RealisticBrakes.Core.dll RealisticBrakes/RealisticBrakes.Multiplayer.dll RealisticBrakes/RealisticBrakes.DvMp.dll \
     RealisticBrakes/LICENSE RealisticBrakes/CHANGELOG.md RealisticBrakes/README.md "${files[@]}")
 echo "Built $zipfile"
 (cd "$(dirname "$zipfile")" && sha256sum "$(basename "$zipfile")")

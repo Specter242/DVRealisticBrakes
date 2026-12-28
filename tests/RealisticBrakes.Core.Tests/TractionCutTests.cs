@@ -120,4 +120,21 @@ public class TractionCutHandOverTests
         cut.Update(Bar(5), false, 0.5);
         Assert.False(cut.Holds(0));
     }
+
+    [Fact]
+    public void ACutTakenOverFromAnotherGameStaysUntilThePipeRecoversAndTheThrottleCloses()
+    {
+        var cut = new TractionCut(TractionCutStyle.BrakePipe);
+        cut.Restore(true);
+        Assert.True(cut.Cut);
+        // Recovered, the throttle still open: it holds, as it would have where it latched.
+        Assert.False(cut.Update(Bar(4.9), false, 0.5));
+        Assert.True(cut.Update(Bar(4.9), false, 0));
+        cut.Restore(false);
+        Assert.False(cut.Cut);
+        // An engine without a cut never latches.
+        var none = new TractionCut(TractionCutStyle.None);
+        none.Restore(true);
+        Assert.False(none.Cut);
+    }
 }

@@ -248,7 +248,7 @@ namespace RealisticBrakes.Controls
             {
                 Destroy(handle);
                 handle = null;
-                if (CabooseValve.NotchOf(Car) != 0 && !Net.IsGuest)
+                if (CabooseValve.NotchOf(Car) != 0 && Net.SimulatedHere(Car))
                 {
                     CabooseValve.Set(Car, 0);
                     Net.Report(new NetAction(Car, NetActionKind.CabooseValve, 0, 0));

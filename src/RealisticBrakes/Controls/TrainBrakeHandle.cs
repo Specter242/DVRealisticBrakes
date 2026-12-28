@@ -210,14 +210,15 @@ namespace RealisticBrakes.Controls
 
         /// <summary>
         /// A player's hand leaves the session (<paramref name="hand"/>; all,
-        /// when null): their sprung filling strokes end. Returns the engines
-        /// whose stroke ended, for the host to tell its guests.
+        /// when null): their sprung filling strokes end on engines allowed
+        /// by <paramref name="where"/>. Returns the engines whose stroke
+        /// ended, for the host to tell its guests.
         /// </summary>
-        public static List<TrainCar> ReleaseHands(byte? hand)
+        public static List<TrainCar> ReleaseHands(byte? hand, System.Func<TrainCar, bool> where = null)
         {
             var ended = new List<TrainCar>();
             foreach (var zone in remoteFills)
-                if (zone.Value == HandleZone.Fill && (hand == null || zone.Hand == hand))
+                if (zone.Value == HandleZone.Fill && (hand == null || zone.Hand == hand) && (where == null || where(zone.Car)))
                 {
                     zone.Value = HandleZone.Travel;
                     if (zone.Car != null)

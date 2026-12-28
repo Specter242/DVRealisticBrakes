@@ -77,10 +77,10 @@ namespace RealisticBrakes.Controls
                     End(car);
             }
 
-            // A guest sends what it asked for, not what its own game let off: the host, whose physics it is, lets off no more
-            // than stands there, and the guest's own engine may not stand as the host's does.
+            // A game that doesn't run the engine (a guest, a follower) sends what it asked for, not what its own game let
+            // off: the game whose physics it is lets off no more than stands there, and this one's may not stand as it does.
             private static double ToSend(TrainCar car, double amount, double bailed) =>
-                AmountToSend(Net.IsGuest, CanBailCar(car), amount, bailed);
+                AmountToSend(!Net.SimulatedHere(car), CanBailCar(car), amount, bailed);
 
             public void End(TrainCar car)
             {

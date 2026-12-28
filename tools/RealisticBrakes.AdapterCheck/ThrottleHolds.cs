@@ -24,6 +24,8 @@ namespace RealisticBrakes.AdapterCheck
                     var open = Near(cab.Throttle.Value, 0.6f);
                     cab.Cut();
                     var closed = cab.Throttle.Value == 0f && Near(cab.Wheel.Value, 0.5f);
+                    cab.Hold.Begin(0.6f);
+                    Check(Near(cab.Hold.Asked, 0.6f) && cab.Throttle.Value == 0f, "a handover restores the request while the throttle remains cut");
                     var held = true;
                     foreach (var throttle in new[] { 0.1f, 0.2f, 0.6f, 1f, 0.3f })
                     {

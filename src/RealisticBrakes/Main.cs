@@ -101,8 +101,25 @@ namespace RealisticBrakes
                 aside.AddComponent<StandAsideWarning>();
                 return true;
             }
+            // DvMp first: where it runs, the player driving a train simulates it, and this mod's sync follows that. The
+            // Multiplayer mod's link starts only without it.
+            var dvmp = UnityModManager.FindMod("DvMp");
             var multiplayer = UnityModManager.FindMod("Multiplayer");
-            if (multiplayer != null && multiplayer.Enabled)
+            if (dvmp != null && dvmp.Enabled)
+            {
+                try
+                {
+                    StartDvMp();
+                    modEntry.Logger.Log("DvMp is loaded: each train's brakes run where it is driven, and the car levers, held bleeds, bail-offs, the handles' added notches, and the host's brake settings sync with it.");
+                }
+                catch (Exception e)
+                {
+                    modEntry.Logger.Warning($"DvMp is loaded, but its API couldn't be reached ({e.GetBaseException().Message}): Realistic Brakes won't sync its own controls.");
+                }
+                if (multiplayer != null && multiplayer.Enabled)
+                    modEntry.Logger.Warning("Both DvMp and Multiplayer are loaded: Realistic Brakes syncs through DvMp only.");
+            }
+            else if (multiplayer != null && multiplayer.Enabled)
             {
                 try
                 {
@@ -157,6 +174,8 @@ namespace RealisticBrakes
         // manager loads every type of this assembly, and one needing a mod that isn't there failed the whole mod (seen on the
         // laptop, 2026-10-27, with the Multiplayer mod disabled).
         private static void StartMultiplayer() => StartIntegration("RealisticBrakes.Multiplayer", "RealisticBrakes.Sim.MultiplayerLink");
+
+        private static void StartDvMp() => StartIntegration("RealisticBrakes.DvMp", "RealisticBrakes.Sim.DvMpLink");
 
         // Loaded from its bytes: with no folder of its own, its reference to this assembly binds to the one the mod manager
         // loaded (from a cached copy), never a second copy of the file beside it, whose state would be its own.

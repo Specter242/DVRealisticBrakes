@@ -477,6 +477,259 @@ namespace RealisticBrakes.AdapterCheck
             CheckPipeBreaks();
             CheckMultiplayerSettings();
             CheckMultiplayerPackets();
+            CheckMixedOwnership();
+            CheckDvMpWire();
+        }
+
+        // DvMp's per-car ownership through a fake link: a car or train is simulated here only where the link says so of
+        // every car, Multiplayer's guest/host answers still come from IsGuest, and a car's controls move between games
+        // with their holders by player ID, a holder who left let go on takeover.
+        private static void CheckMixedOwnership()
+        {
+            var prevLink = Sim.Net.Link;
+            var here = MakeFakeCar(141);
+            var there = MakeFakeCar(142);
+            var other = MakeFakeCar(143);
+            Trainset MakeSet(params TrainCar[] members)
+            {
+                var set = (Trainset)FormatterServices.GetUninitializedObject(typeof(Trainset));
+                AccessTools.Field(typeof(Trainset), "cars").SetValue(set, new List<TrainCar>(members));
+                return set;
+            }
+            try
+            {
+                Sim.Net.Link = null;
+                var alone = Sim.Net.SimulatedHere(there) && Sim.Net.AllSimulatedHere(MakeSet(here, there)) && Sim.Net.MirrorsExpire
+                    && !Sim.Net.FollowsMirror(null);
+
+                var multiplayerGuest = new FakeNetLink { IsGuest = true };
+                Sim.Net.Link = multiplayerGuest;
+                var guest = !Sim.Net.SimulatedHere(here) && !Sim.Net.AllSimulatedHere(MakeSet(here)) && Sim.Net.MirrorsExpire;
+                multiplayerGuest.IsGuest = false;
+                var host = Sim.Net.SimulatedHere(there) && Sim.Net.AllSimulatedHere(MakeSet(here, there));
+
+                var dvmp = new FakeNetLink { IsGuest = true, MirrorsExpire = false, Here = car => car == here };
+                Sim.Net.Link = dvmp;
+                var perCar = Sim.Net.SimulatedHere(here) && !Sim.Net.SimulatedHere(there)
+                    && Sim.Net.AllSimulatedHere(MakeSet(here)) && !Sim.Net.AllSimulatedHere(MakeSet(here, there))
+                    && !Sim.Net.AllSimulatedHere(MakeSet(there)) && !Sim.Net.MirrorsExpire && Sim.Net.IsGuest;
+                var bail = Controls.IndependentBailClick.AmountToSend(!Sim.Net.SimulatedHere(there), true, 3000, 1000) == 3000
+                    && Controls.IndependentBailClick.AmountToSend(!Sim.Net.SimulatedHere(here), true, 3000, 1000) == 1000;
+                Check(alone && guest && host && perCar && bail,
+                    "a car or train is simulated here only if the link says so of every car (alone: all; Multiplayer: by IsGuest; DvMp: per car, a mixed train followed), and a follower sends the bail it asked for");
+
+                const byte me = 5;
+                var settled = new Sim.CarControls { CabooseValve = 2 };
+                settled.Levers[0] = 1;
+                settled.Bleed.AddRange(new byte[] { me, 3 });
+                settled.Adjust.AddRange(new byte[] { 3, me });
+                settled.Bail.Add(3);
+                settled.Normalize();
+                Sim.Net.FollowControls(other, null, settled, me);
+                var followed = Sim.Net.ControlsOf(other, me);
+                var followedOk = followed.Levers[0] == 1 && followed.CabooseValve == 2
+                    && followed.Bleed.SequenceEqual(new byte[] { 3 }) && followed.Adjust.SequenceEqual(new byte[] { 3 })
+                    && followed.Bail.SequenceEqual(new byte[] { 3 });
+                var next = new Sim.CarControls { CabooseValve = 2 };
+                next.Levers[0] = 1;
+                next.Bleed.Add(3);
+                next.Bail.Add(3);
+                Sim.Net.FollowControls(other, settled, next, me);
+                var afterLetGo = Sim.Net.ControlsOf(other, me);
+                var letGoOk = afterLetGo.Adjust.Count == 0 && afterLetGo.Bleed.SequenceEqual(new byte[] { 3 });
+                // Taken over after player 3 left: their bleed and bail let go.
+                Sim.Net.TakeOver(other, next, null, null, me, new HashSet<byte> { 0, me });
+                var taken = Sim.Net.ControlsOf(other, me);
+                var takenOk = taken.Bleed.Count == 0 && taken.Bail.Count == 0 && taken.Levers[0] == 1 && taken.CabooseValve == 2;
+                Check(followedOk && letGoOk && takenOk,
+                    "a follower takes the owner's controls with other players' holds (its own player's stay its hands'), drops a hold let go there, and a takeover lets go of holders who left");
+            }
+            finally
+            {
+                Sim.Net.Link = prevLink;
+                Sim.Net.EndSession();
+                Controls.AdjustKey.Forget(other);
+                Controls.CabooseValve.Forget(other);
+            }
+        }
+
+        // The DvMp link's messages and states round-trip, and a full mirror batch fits DvMp's unreliable 1000 bytes.
+        private static void CheckDvMpWire()
+        {
+            var dll = Environment.GetEnvironmentVariable("DVMP_DLL");
+            if (string.IsNullOrEmpty(dll) || !File.Exists(dll))
+            {
+                Check(true, "RealisticBrakes.DvMp.dll not built (no DvMp.Api here); skipping the DvMp wire checks");
+                return;
+            }
+            var apiDir = Environment.GetEnvironmentVariable("DVMP_API_DIR") ?? "";
+            ResolveEventHandler resolver = (_, args) =>
+            {
+                var name = new AssemblyName(args.Name).Name;
+                if (name == "DvMp.Api" && File.Exists(Path.Combine(apiDir, "DvMp.Api.dll")))
+                    return Assembly.LoadFrom(Path.Combine(apiDir, "DvMp.Api.dll"));
+                if (name == "RealisticBrakes")
+                    return typeof(RealisticBrakes.Main).Assembly;
+                if (name == "RealisticBrakes.Core")
+                    return typeof(Core.CarBrake).Assembly;
+                return null;
+            };
+            AppDomain.CurrentDomain.AssemblyResolve += resolver;
+            try
+            {
+                var asm = Assembly.Load(File.ReadAllBytes(dll));
+                var linkType = asm.GetType("RealisticBrakes.Sim.DvMpLink", true);
+                var wire = asm.GetType("RealisticBrakes.Sim.DvMpWire", true);
+                var link = (Sim.INetLink)Activator.CreateInstance(linkType, true);
+                Check(!link.MirrorsExpire && !link.IsGuest && link.SimulatesHere(MakeFakeCar(151)),
+                    "RealisticBrakes.DvMp.dll loads; outside a session its link runs every car, and its mirrors don't expire");
+                object Call(string method, params object[] args) => wire.GetMethod(method, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Invoke(null, args);
+
+                var controls = new Sim.CarControls { CabooseValve = 4, HasZone = true, Zone = Core.HandleZone.Emergency, ZoneHand = 7, Cut = true, Asked = 0.6f };
+                controls.Levers[1] = 0;
+                controls.Levers[3] = 2;
+                controls.Bleed.AddRange(new byte[] { 9, 2 });
+                controls.Adjust.Add(7);
+                controls.Bail.Add(250);
+                controls.Normalize();
+                var controlBytes = (byte[])Call("Controls", controls);
+                var readArgs = new object[] { controlBytes, null };
+                var controlsRead = (bool)Call("TryReadControls", readArgs);
+                var back = (Sim.CarControls)readArgs[1];
+                var truncated = new object[] { controlBytes.Take(controlBytes.Length - 1).ToArray(), null };
+                Check(controlsRead && back.Levers.SequenceEqual(controls.Levers) && back.CabooseValve == 4 && back.HasZone && back.Zone == Core.HandleZone.Emergency
+                      && back.ZoneHand == 7 && back.Cut && back.Asked == 0.6f && back.Bleed.SequenceEqual(new byte[] { 2, 9 })
+                      && back.Adjust.SequenceEqual(new byte[] { 7 }) && back.Bail.SequenceEqual(new byte[] { 250 })
+                      && !(bool)Call("TryReadControls", truncated),
+                    "DvMp controls round-trip (levers, caboose valve, zone and hand, holders, power cut) and a short one is refused");
+
+                var actionType = asm.GetType("RealisticBrakes.Sim.WireAction", true);
+                var action = Activator.CreateInstance(actionType);
+                actionType.GetField("Car").SetValue(action, 70001u);
+                actionType.GetField("Kind").SetValue(action, Sim.NetActionKind.Bail);
+                actionType.GetField("Sub").SetValue(action, (byte)1);
+                actionType.GetField("Value").SetValue(action, (byte)12);
+                actionType.GetField("Player").SetValue(action, (byte)3);
+                actionType.GetField("Resent").SetValue(action, true);
+                var request = (byte[])Call("Action", action, true);
+                var done = (byte[])Call("Action", action, false);
+                var reqArgs = new object[] { request, true, null };
+                var doneArgs = new object[] { done, false, null };
+                var reqOk = (bool)Call("TryReadAction", reqArgs);
+                var doneOk = (bool)Call("TryReadAction", doneArgs);
+                bool Same(object a, bool resent) => (uint)actionType.GetField("Car").GetValue(a) == 70001u
+                    && (Sim.NetActionKind)actionType.GetField("Kind").GetValue(a) == Sim.NetActionKind.Bail
+                    && (byte)actionType.GetField("Value").GetValue(a) == 12 && (byte)actionType.GetField("Player").GetValue(a) == 3
+                    && (bool)actionType.GetField("Resent").GetValue(a) == resent;
+                Check(reqOk && doneOk && Same(reqArgs[2], true) && Same(doneArgs[2], false)
+                      && !(bool)Call("TryReadAction", new object[] { done, true, null }),
+                    "DvMp requests (with their passed-on flag) and done messages round-trip, and one isn't read as the other");
+
+                var mirrorType = asm.GetType("RealisticBrakes.Sim.WireMirror", true);
+                var listType = typeof(List<>).MakeGenericType(mirrorType);
+                var mirrors = (System.Collections.IList)Activator.CreateInstance(listType);
+                var state = new Core.CarBrakeMirror(5e5f, 2e5f, 5e5f, 5e5f, 4.6e5f, 9e5f, 0f, 1.5f, 0.25f, 0.5f, 0f, 255, 3,
+                    Core.CarBrakeMirrorFlags.HasEqualizing | Core.CarBrakeMirrorFlags.HasMainRes);
+                var american = state.WithValve(new Core.ValveMirror(
+                    Core.ValveMirrorFlags.American | Core.ValveMirrorFlags.Applied | Core.ValveMirrorFlags.QuickDone, 5.4e5f, 6e5f, 5.9e5f, 4.4e5f));
+                var vacuum = new Core.CarBrakeMirror(8e4f, 6e4f, 3e4f, 3e4f, 0f, 0f, 0f, 0f, 0f, 0.4f, 0f, 0, 0,
+                    Core.CarBrakeMirrorFlags.IsVacuum, new Core.ValveMirror(Core.ValveMirrorFlags.Vacuum | Core.ValveMirrorFlags.Pulling,
+                        undersidePa: 3.1e4f, strokeFraction: 0.42f));
+                var states = new[] { state, american, vacuum };
+                for (var i = 0; i < 60; i++)
+                {
+                    var entry = Activator.CreateInstance(mirrorType);
+                    mirrorType.GetField("Car").SetValue(entry, (uint)(100000 + i));
+                    mirrorType.GetField("Sample").SetValue(entry, (uint)(7 + i));
+                    mirrorType.GetField("State").SetValue(entry, states[i % 3]);
+                    mirrors.Add(entry);
+                }
+                bool SameValve(Core.ValveMirror x, Core.ValveMirror y) => x.Flags == y.Flags && x.QuickActionPa == y.QuickActionPa
+                    && x.EmergencyReservoirPa == y.EmergencyReservoirPa && x.AppliedFromPa == y.AppliedFromPa && x.BledPipeMinPa == y.BledPipeMinPa
+                    && x.UndersidePa == y.UndersidePa && x.StrokeFraction == y.StrokeFraction;
+                var batches = 0;
+                var biggest = 0;
+                var mirrorsAllOk = true;
+                var at = 0;
+                while (at < mirrors.Count)
+                {
+                    var mirrorArgs = new object[] { mirrors, at, 0 };
+                    var mirrorBytes = (byte[])Call("Mirrors", mirrorArgs);
+                    var taken = (int)mirrorArgs[2];
+                    var mirrorsBack = (System.Collections.IList)Activator.CreateInstance(listType);
+                    var ok = taken > 0 && mirrorBytes.Length < 1000 && (bool)Call("TryReadMirrors", mirrorBytes, mirrorsBack) && mirrorsBack.Count == taken;
+                    for (var i = 0; ok && i < taken; i++)
+                    {
+                        var sentState = states[(at + i) % 3];
+                        var got = (Core.CarBrakeMirror)mirrorType.GetField("State").GetValue(mirrorsBack[i]);
+                        ok = (uint)mirrorType.GetField("Car").GetValue(mirrorsBack[i]) == (uint)(100000 + at + i)
+                             && (uint)mirrorType.GetField("Sample").GetValue(mirrorsBack[i]) == (uint)(7 + at + i)
+                             && !got.DiffersFrom(sentState) && got.Flags == sentState.Flags && got.FrontVentFlow == sentState.FrontVentFlow
+                             && SameValve(got.Valve, sentState.Valve) && got.IsValid();
+                    }
+                    mirrorsAllOk &= ok;
+                    biggest = Math.Max(biggest, mirrorBytes.Length);
+                    batches++;
+                    at += Math.Max(1, taken);
+                }
+                var cut = (byte[])Call("Mirrors", new object[] { mirrors, 0, 0 });
+                var cutShort = !(bool)Call("TryReadMirrors", cut.Take(cut.Length - 2).ToArray(), Activator.CreateInstance(listType));
+                var oldFormat = (byte[])cut.Clone();
+                oldFormat[0] = 1;
+                var oldRefused = !(bool)Call("TryReadMirrors", oldFormat, Activator.CreateInstance(listType));
+                Check(mirrorsAllOk && cutShort && oldRefused && (byte)wire.GetField("Format").GetValue(null) == 2 && biggest < 1000,
+                    $"DvMp mirrors carry each car's valve (European, American, vacuum) in {batches} messages of at most {biggest} bytes (DvMp sends up to 1000 unreliably), round-trip, and a short or format-1 one is refused");
+
+                var airType = asm.GetType("RealisticBrakes.Sim.WireAir", true);
+                var air = Activator.CreateInstance(airType);
+                airType.GetField("Sample").SetValue(air, 4000000000u);
+                airType.GetField("State").SetValue(air, american);
+                airType.GetField("Saved").SetValue(air, "{\"v\":1,\"er\":4.6}");
+                var airArgs = new object[] { (byte[])Call("Air", air), null };
+                var airOk = (bool)Call("TryReadAir", airArgs);
+                Check(airOk && (uint)airType.GetField("Sample").GetValue(airArgs[1]) == 4000000000u
+                      && (string)airType.GetField("Saved").GetValue(airArgs[1]) == "{\"v\":1,\"er\":4.6}"
+                      && !((Core.CarBrakeMirror)airType.GetField("State").GetValue(airArgs[1])).DiffersFrom(american)
+                      && SameValve(((Core.CarBrakeMirror)airType.GetField("State").GetValue(airArgs[1])).Valve, american.Valve),
+                    "a DvMp car's kept air (sample, pressures with its valve, saved entry) round-trips");
+
+                var settingsType = asm.GetType("RealisticBrakes.Sim.WireSettings", true);
+                var settings = Activator.CreateInstance(settingsType);
+                var model = new Sim.Net.ModelSettings
+                {
+                    Enabled = true, Equipment = Equipment.Russian, BrakeForceFromCar = true, FreightMode = Core.BrakingMode.Passenger,
+                    ManualEmptyLoaded = true, WidenTrainBrakeHandles = false, LoadBraking = LoadBraking.EmptyLoad, DirectAdmission = false,
+                    EveryEngineUsesSetting = false, ChargingPressure = 5.2f, H6ReleaseSpring = true,
+                    DynamicInterlock = true, ShoeFriction = true, CarFaults = true,
+                };
+                settingsType.GetField("Version").SetValue(settings, "1.6.3");
+                settingsType.GetField("Flavor").SetValue(settings, "test");
+                settingsType.GetField("Settings").SetValue(settings, model);
+                var settingsArgs = new object[] { (byte[])Call("Settings", settings), null };
+                var settingsOk = (bool)Call("TryReadSettings", settingsArgs);
+                Check(settingsOk && (string)settingsType.GetField("Version").GetValue(settingsArgs[1]) == "1.6.3"
+                      && (string)settingsType.GetField("Flavor").GetValue(settingsArgs[1]) == "test"
+                      && ((Sim.Net.ModelSettings)settingsType.GetField("Settings").GetValue(settingsArgs[1])).SameAs(model),
+                    "the DvMp host's model settings, version and build flavor round-trip");
+                var payload = (byte[])settingsArgs[0];
+                Array.Resize(ref payload, payload.Length - 1);
+                Check(!(bool)Call("TryReadSettings", new object[] { payload, null }), "a partial DvMp settings extension is refused");
+                Array.Resize(ref payload, payload.Length - 3);
+                model.DynamicInterlock = model.ShoeFriction = model.CarFaults = false;
+                var legacyArgs = new object[] { payload, null };
+                model.H6ReleaseSpring = false;
+                Check((bool)Call("TryReadSettings", legacyArgs)
+                      && ((Sim.Net.ModelSettings)settingsType.GetField("Settings").GetValue(legacyArgs[1])).SameAs(model),
+                    "older DvMp settings keep the H-6 release latched");
+            }
+            catch (Exception e)
+            {
+                Check(false, $"the DvMp wire checks ran ({e.GetBaseException().GetType().Name}: {e.GetBaseException().Message})");
+            }
+            finally
+            {
+                AppDomain.CurrentDomain.AssemblyResolve -= resolver;
+            }
         }
 
         private static TrainCar MakeFakeCar(int id)
@@ -548,6 +801,10 @@ namespace RealisticBrakes.AdapterCheck
         private sealed class FakeNetLink : Sim.INetLink
         {
             public bool IsGuest { get; set; }
+            // Which cars this game runs: by default as Multiplayer (the host every car), or per car as DvMp.
+            public Func<TrainCar, bool> Here { get; set; }
+            public bool SimulatesHere(TrainCar car) => Here != null ? Here(car) : !IsGuest;
+            public bool MirrorsExpire { get; set; } = true;
             public int SettingsNotifications { get; private set; }
             public int Ticks { get; private set; }
             public void Report(Sim.NetAction action) { }
@@ -721,6 +978,10 @@ namespace RealisticBrakes.AdapterCheck
                 var joinType = mpAsm.GetType("RealisticBrakes.Sim.JoinPacket", true);
                 var settingsType = mpAsm.GetType("RealisticBrakes.Sim.SettingsPacket", true);
                 Check(typeof(Sim.INetLink).IsAssignableFrom(linkType), "RealisticBrakes.Multiplayer.dll loads and MultiplayerLink implements INetLink");
+                var mpLink = (Sim.INetLink)Activator.CreateInstance(linkType);
+                var anyCar = MakeFakeCar(131);
+                Check(!mpLink.IsGuest && mpLink.SimulatesHere(anyCar) && mpLink.SimulatesHere(null) && mpLink.MirrorsExpire,
+                    "MultiplayerLink, hosting or alone, runs every car (SimulatesHere is !IsGuest) and its mirrors expire: every per-car condition is the old IsGuest one");
 
                 // Per-holder key check: BleedHold and Adjust key per holder; Lever does not.
                 var keyMethod = linkType.GetMethod("Key", BindingFlags.Static | BindingFlags.NonPublic);
@@ -2145,6 +2406,8 @@ namespace RealisticBrakes.AdapterCheck
         private sealed class SpyNetLink : Sim.INetLink
         {
             public bool IsGuest => false;
+            public bool SimulatesHere(TrainCar car) => true;
+            public bool MirrorsExpire => true;
             public int Reports { get; private set; }
             public void Report(Sim.NetAction action) => Reports++;
             public void NotifyHostSettingsChanged() { }

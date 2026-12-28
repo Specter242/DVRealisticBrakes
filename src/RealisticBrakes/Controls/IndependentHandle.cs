@@ -38,8 +38,9 @@ namespace RealisticBrakes.Controls
         private IndependentBailClick bail;
 
         // Let go by a hand here, and not yet home out of release or quick application: the spring takes it there. A handle
-        // as the cab loads is taken home too, unless this game is a guest, whose handles are the host's.
-        private bool springHome = !Sim.Net.IsGuest;
+        // as the cab loads is taken home too (Fit), unless another game runs the engine (a multiplayer guest's are the
+        // host's, a DvMp follower's its driver's), where the handle's value is that game's.
+        private bool springHome;
 
         // The notch a controller's axis holds the handle at; -1 before the axis takes it.
         private int axisNotch = -1;
@@ -75,6 +76,7 @@ namespace RealisticBrakes.Controls
             handle.control = control;
             handle.car = car;
             handle.matrosov = matrosov;
+            handle.springHome = Sim.Net.SimulatedHere(car);
             var spec = control.GetComponent<Lever>();
             var built = control.GetComponent<HingeJoint>() != null;
             if (spec != null && spec.useSteppedJoint && spec.steppedValueUpdate && spec.useLimits && !built)

@@ -17,7 +17,10 @@ and how to drive with it; the ZIP carries it as `README.md`. See the
 [changelog](CHANGELOG.md) for version history. Release tags contain sanitized
 source snapshots; older tags describe the behavior of that version.
 
-Build with the .NET 10 SDK and your own installed game assemblies:
+Build with the .NET 10 SDK and the game assemblies. The adapters need
+`MultiplayerAPI.dll` in `Mods/Multiplayer` and `DvMp.Api.dll` in `Mods/DvMp`.
+Set `DvMpApiDir` to a separate directory containing the Rewrite API to build
+without installing both multiplayer mods. Only run one multiplayer mod at a time.
 
 ```sh
 dotnet build RealisticBrakes.slnx -c Release -p:DvInstallDir="/path/to/Derail Valley"

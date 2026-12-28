@@ -117,6 +117,30 @@ public class OutsideVentWatchTests
     }
 
     [Fact]
+    public void TheFirstTickASetIsSimulatedHereTakesTheFieldAsItIs()
+    {
+        var watch = new OutsideVentWatch();
+        watch.Wrote(5.0, tick: 10);
+        Assert.False(watch.Check(4.9, 0.016, tick: 11, watching: false));
+        watch.Wrote(5.0, tick: 11);
+        Assert.False(watch.Check(4.7, 0.016, tick: 12, watching: true));
+        Assert.False(watch.Fell);
+        // From then on, a fall is a vent again.
+        watch.Wrote(4.7, tick: 12);
+        Assert.True(watch.Check(4.5, 0.016, tick: 13));
+    }
+
+    [Fact]
+    public void TheFirstTickEverWatchedTakesTheFieldAsItIs()
+    {
+        // A set made while this game simulates it: nothing to compare with before the first tick.
+        var watch = new OutsideVentWatch();
+        Assert.False(watch.Check(4.0, 0.016, tick: 1));
+        watch.Wrote(4.0, tick: 1);
+        Assert.True(watch.Check(3.9, 0.016, tick: 2));
+    }
+
+    [Fact]
     public void AGuestNeverVents()
     {
         // A multiplayer guest's field is written from the host's packets.

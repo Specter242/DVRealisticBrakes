@@ -35,7 +35,25 @@ else
     # Said, not silent: a pass without it says nothing about multiplayer.
     echo "NOT CHECKED: the multiplayer integration, for want of $dv/Mods/Multiplayer/MultiplayerAPI.dll"
 fi
+# Check the optional Multiplayer Rewrite adapter when its API is available.
+dvmp_dll=""
+dvmp_api="${DvMpApiDir:-$dv/Mods/DvMp}"
+dvmp_project="$repo/src/RealisticBrakes.DvMp/RealisticBrakes.DvMp.csproj"
+if [[ -f "$dvmp_api/DvMp.Api.dll" ]]; then
+    if ! dvmp_build="$(dotnet build "$dvmp_project" -c Release -p:DvInstallDir="$dv" --no-incremental -nologo 2>&1)"; then
+        grep -E "error" <<<"$dvmp_build" | sort -u >&2
+        echo "DvMp integration build failed" >&2
+        exit 1
+    fi
+    if grep -q -E "warning CS" <<<"$dvmp_build"; then
+        grep -E "warning CS" <<<"$dvmp_build" | sort -u >&2
+        exit 1
+    fi
+    dvmp_dll="$repo/src/RealisticBrakes.DvMp/bin/Release/net48/RealisticBrakes.DvMp.dll"
+else
+    echo "NOT CHECKED: Multiplayer Rewrite, missing $dvmp_api/DvMp.Api.dll"
+fi
 # A player may not have the Multiplayer mod: the check runs without its assembly.
 bin="$project/bin/Release/net48"
 rm -f "${bin:?}/MultiplayerAPI.dll"
-DV_INSTALL_DIR="$dv" MP_DLL="$mp_dll" mono "$bin/RealisticBrakes.AdapterCheck.exe"
+DV_INSTALL_DIR="$dv" MP_DLL="$mp_dll" DVMP_DLL="$dvmp_dll" DVMP_API_DIR="$dvmp_api" mono "$bin/RealisticBrakes.AdapterCheck.exe"

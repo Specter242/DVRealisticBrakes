@@ -35,12 +35,11 @@ namespace RealisticBrakes.Sim
         /// <summary>Updates the cut of each engine in <paramref name="airs"/> after its set's tick.</summary>
         public static void Update(IReadOnlyList<CarAir> airs)
         {
-            if (Net.IsGuest)
-                return;
             for (var i = 0; i < airs.Count; i++)
             {
                 var air = airs[i];
-                if (air.Brake.Locomotive != null)
+                // Only where the engine is simulated: another game's driver works its throttle, and that game cuts it.
+                if (air.Brake.Locomotive != null && Net.SimulatedHere(air.Car))
                     Update(air);
             }
         }
@@ -80,21 +79,7 @@ namespace RealisticBrakes.Sim
                 return;
             if (engine.Cut.Cut)
             {
-                car.OnDestroyCar -= Forget;
-                car.OnDestroyCar += Forget;
-                engine.Hold.Begin();
-                heldPorts[engine.Hold.Throttle] = engine;
-                if (engine.Hold.Combined != null)
-                    heldPorts[engine.Hold.Combined] = engine;
-                writing = true;
-                try
-                {
-                    engine.Hold.Throttle.ExternalValueUpdate(0f);
-                }
-                finally
-                {
-                    writing = false;
-                }
+                HoldAtIdle(car, engine, 0f);
                 if (PlayerManager.Car == car)
                     Notice.ShowPower(engine.Cut.Style == TractionCutStyle.PcSwitch
                         ? "Power cut: the PC switch opened on an emergency. Close the throttle once the brake pipe has recharged"
@@ -102,6 +87,25 @@ namespace RealisticBrakes.Sim
             }
             else
                 Release(car, engine, notice: true);
+        }
+
+        private static void HoldAtIdle(TrainCar car, Engine engine, float asked)
+        {
+            car.OnDestroyCar -= Forget;
+            car.OnDestroyCar += Forget;
+            engine.Hold.Begin(asked);
+            heldPorts[engine.Hold.Throttle] = engine;
+            if (engine.Hold.Combined != null)
+                heldPorts[engine.Hold.Combined] = engine;
+            writing = true;
+            try
+            {
+                engine.Hold.Throttle.ExternalValueUpdate(0f);
+            }
+            finally
+            {
+                writing = false;
+            }
         }
 
         private static void Release(TrainCar car, Engine engine, bool notice)
@@ -200,6 +204,51 @@ namespace RealisticBrakes.Sim
             foreach (var engine in heldPorts.Values)
                 engine.Cut.Clear();
             heldPorts.Clear();
+        }
+
+        /// <summary>Whether <paramref name="car"/>'s engine has a cut that can hold (<paramref name="cut"/>), and the throttle its driver asks for meanwhile.</summary>
+        public static bool TryGetLatch(TrainCar car, out bool cut, out float asked)
+        {
+            cut = false;
+            asked = 0f;
+            if (car == null || !engines.TryGetValue(car, out var engine) || engine.Generation != generation)
+                return false;
+            cut = engine.Cut.Cut;
+            asked = engine.Hold?.Asked ?? 0f;
+            return true;
+        }
+
+        /// <summary>
+        /// This game takes <paramref name="car"/>'s engine over from another (DvMp): its cut, latched there, holds the
+        /// throttle at idle here, the driver having asked for <paramref name="asked"/>; one not latched there is let go.
+        /// </summary>
+        public static void TakeOver(TrainCar car, bool cut, float asked)
+        {
+            if (car == null || car.brakeSystem == null || !BrakeSets.TryGet(car.brakeSystem, out var air) || air.Brake.Locomotive == null)
+                return;
+            var engine = engines.GetValue(car, Make);
+            if (engine.Generation != generation)
+            {
+                engines.Remove(car);
+                engine = engines.GetValue(car, Make);
+            }
+            if (engine.Cut.Style == TractionCutStyle.None || engine.Hold == null || engine.Foreign)
+                return;
+            if (!cut || Main.Settings == null || !Main.Settings.TractionCut || !Main.Active)
+            {
+                if (engine.Cut.Cut)
+                    Release(car, engine, notice: false);
+                return;
+            }
+            engine.Cut.Restore(true);
+            engine.UpdatedAt = Time.time;
+            HoldAtIdle(car, engine, asked);
+        }
+
+ public static void HandOver(TrainCar car)
+        {
+            if (car != null && engines.TryGetValue(car, out var engine) && engine.Cut.Cut)
+                Release(car, engine, notice: false);
         }
 
         /// <summary>Whether <paramref name="car"/>'s power is cut by its brakes now.</summary>

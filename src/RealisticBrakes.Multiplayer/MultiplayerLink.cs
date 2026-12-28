@@ -257,6 +257,12 @@ namespace RealisticBrakes.Sim
 
         public bool IsGuest => MultiplayerAPI.Server == null && MultiplayerAPI.Client != null && MultiplayerAPI.Client.IsConnected;
 
+        // The host runs every car's air; a guest follows it.
+        public bool SimulatesHere(TrainCar car) => !IsGuest;
+
+        // A guest whose host mirror lapses runs its own model until the next one comes.
+        public bool MirrorsExpire => true;
+
         private static byte LocalPlayer => MultiplayerAPI.Client != null ? MultiplayerAPI.Client.PlayerId : Host;
 
         public void Report(NetAction action)

@@ -108,5 +108,11 @@ namespace RealisticBrakes.Core
 
         /// <summary>Clears the cut, as the setting is turned off or the engine is left to another mod.</summary>
         public void Clear() => Cut = false;
+
+        /// <summary>
+        /// Takes the cut over as another game left it (multiplayer, where a train's driver simulates it): latched or
+        /// not. An engine without a cut never latches.
+        /// </summary>
+        public void Restore(bool cut) => Cut = cut && Style != TractionCutStyle.None;
     }
 }

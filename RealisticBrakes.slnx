@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/RealisticBrakes.Core/RealisticBrakes.Core.csproj" />
     <Project Path="src/RealisticBrakes/RealisticBrakes.csproj" />
+    <Project Path="src/RealisticBrakes.DvMp/RealisticBrakes.DvMp.csproj" />
     <Project Path="src/RealisticBrakes.Multiplayer/RealisticBrakes.Multiplayer.csproj" />
   </Folder>
   <Folder Name="/tools/">

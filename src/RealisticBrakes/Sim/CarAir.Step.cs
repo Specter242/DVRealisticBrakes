@@ -368,7 +368,7 @@ namespace RealisticBrakes.Sim
         public bool HasFreshHostMirror(double now) =>
             hostMirrorGeneration == BrakeSets.MirrorGeneration
             && hostMirrorGeneration >= 0
-            && (now - hostMirrorAt) <= BrakeSets.MirrorStaleSeconds;
+            && (!Net.MirrorsExpire || (now - hostMirrorAt) <= BrakeSets.MirrorStaleSeconds);
 
         /// <summary>Whether this car is currently displaying host-mirrored pressures and flows on a multiplayer guest.</summary>
         public bool HasHostMirror => HasFreshHostMirror(BrakeSets.MirrorClock());
@@ -488,7 +488,34 @@ namespace RealisticBrakes.Sim
         {
             if (!HasHostMirror)
                 return;
-            var state = hostMirror;
+            WriteMirror(hostMirror);
+        }
+
+        /// <summary>
+        /// This game takes the car over from another (DvMp): its air continues from that game's <paramref name="saved"/>
+        /// entry (<see cref="SavedAir"/>: latches, chambers, an engine's equalizing reservoir and bail) and its last
+        /// <paramref name="pressures"/>, either of which may be missing. The model runs from there.
+        /// </summary>
+        internal void RestoreFrom(CarBrakeMirror? pressures, Newtonsoft.Json.Linq.JObject saved)
+        {
+            if (saved != null)
+                SavedAir.Read(saved, Brake);
+            if (pressures is CarBrakeMirror state && state.IsValid())
+            {
+                if (saved != null && state.Valve.Flags == ValveMirrorFlags.None)
+                {
+                    var withValve = state.WithValve(ValveMirror.Capture(Brake));
+                    if (withValve.IsValid())
+                        state = withValve;
+                }
+                WriteMirror(state);
+            }
+            Touch();
+        }
+
+        // Writes a mirrored state into the car's chambers, flows, rigging, and stock brake fields.
+        private void WriteMirror(in CarBrakeMirror state)
+        {
             var bs = System;
             Brake.PipeSection.Pressure = state.PipePa;
 
